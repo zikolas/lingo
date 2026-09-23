@@ -67,7 +67,25 @@ and prints a checksum too.
 | `425-ABD.IMG` | 425 German `1.1S ABD` | 12 MB | `035C1680` |
 | `425-ABA.IMG` | 425 US English `1.1S ABA` | 10 MB | `9E447D28` |
 | `425-ABB.IMG` | 425 British `1.1S ABB` | 12 MB | `096B063B` |
-| `430.IMG` | 430 `2.0S`, FAT12 | 512 K | `77794F28` |
+| `430.IMG` | 430 British `2.0S ABB`, FAT12 | 512 K | `77794F28` |
+
+Two more from the wild, dumped by someone else and not re-read here. Each
+arrived as 16 MB; the CRC is over the image alone.
+
+| Image | ROM | Size | CRC-32 |
+|---|---|---|---|
+| `300-ABA.IMG` | US English, CIS name `OMNIBOOKROM`, BIOS `1.0`, FFS2 | 10 MB | `34115A4B` |
+| `430-ABA.IMG` | 430 US English `2.0S ABA`, FAT12 | 512 K | `753ECAA1` |
+
+- The `1.0` card is taken to be the OmniBook 300's; nothing in the image
+  names the model. It is the same FFS2 layout as `1.1S ABA` with rebuilt
+  contents: 53 of its 2,560 4 K blocks match.
+- `2.0S ABA` differs from `ABB` by the UK keyboard files (`KEYB.COM`,
+  `KEYBOARD.SYS`, `COUNTRY.SYS`); it wraps at 512 K through the full 16 MB.
+- A third wild dump, of a `1.1S ABA` card, matches `425-ABA.IMG` byte for
+  byte over its first 10 MB.
+- Past the image, both 10 MB dumps hold `33 00` repeated, with a different
+  pattern at 12–14 MB: not card data.
 
 ## The cards on the bench
 
