@@ -253,6 +253,26 @@ CRC of that many zero bytes. Exclude `D000-D7FF` (16 K is not enough), use
 two windows disagree about the same card page, which is the UMB case, and
 flags a one-byte dump; the CRC against a master is the real check.
 
+### Patched 425 images
+
+The 425 loads its PC Card driver, a module called OBCBIOS, from the system
+card at power-on. [omnibook-atamem](https://github.com/zikolas/omnibook-atamem)
+patches that module in a dumped image so any PC Card ATA or CompactFlash card
+runs in memory mode, not only HP's SanDisk flash disks. The workflow is the
+cloning one above with a patch step between the dump and the write:
+
+```
+LINGO READ  ORIG.IMG /SIZE 10M            dump and verify as above
+OBPATCH     PATCHED.IMG                   on a copy of ORIG.IMG
+LINGO WRITE PATCHED.IMG                   to the target card
+```
+
+A patched image no longer matches the masters' CRCs. `425-ABA.IMG` with all
+five patch parts becomes CRC-32 `E7DE320B`; that image, written to a PRETEC
+FR2016, boots the 425. Do the write in another machine, as for any clone:
+the 425 runs from the card and cannot reprogram it. Keep the original card
+and the unpatched master. The patch is experimental.
+
 ## Finding more cards
 
 Three filters.

@@ -176,6 +176,11 @@ larger card fails to boot. That one needs `/TILE`:
 LINGO WRITE 430.IMG /TILE /SIZE 2M         fill a 2 MB flash or SRAM card
 ```
 
+To make a 425 card that runs any CompactFlash or PC Card ATA drive in
+memory mode, patch the dumped image with
+[omnibook-atamem](https://github.com/zikolas/omnibook-atamem) before writing
+it; see "Patched 425 images" in the doc.
+
 Full story, including which cards are eligible and why, in
 [doc/OMNIBOOK.md](doc/OMNIBOOK.md) — "The bus, measured" has the D slot's
 wiring, "The reset wall" the resistor, and "Finding more cards" decodes
