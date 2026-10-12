@@ -100,6 +100,7 @@ arrived as 16 MB; the CRC is over the image alone.
 | Apple Newton 4 MB | AMD Am29F017 pair (`01/3D`), controller ASIC | 16-bit OK |
 | Smart Modular 20 MB SM9FA520 | 10 × Sharp LH28F016SC, Smart controller ASIC | A1/A2 bridged, dead |
 | Smart Modular 4 MB SM9FCSC4M001 (Cisco 1600/1700) | 2 × AMD Am29F016 (`01/AD`), Smart controller ASIC | reads double on 8-bit cycles, writes reach both lanes; LINGO 1.11 drives it with word cycles |
+| Intel Series 2+ 20 MB, `S2E20SW`, Cisco-labelled "16MB" | 10 × Intel 28F016SA (`89/A0`), x8 pairs, Intel card ASICs, 12 V Vpp | 16-bit OK, byte lanes isolated |
 
 "16-bit OK" and "word-only" are LINGO's `INFO` verdicts on how the card
 answers byte cycles. They decide how LINGO drives the card; whether they
@@ -143,7 +144,7 @@ the pin was left unconnected. A card with a controller chip does have one,
 and with nothing on the line it drifts to Vcc on leakage alone: the VS200
 reads 4.94 V there, and 2.1 mV through 1 kΩ to ground, so its own pull is
 in the megohm range. The controller sits in reset for ever and the card
-never answers. That was the hang before video from every controller card.
+never answers. That was the hang before video from the VS200 class.
 
 The fix is one resistor from `RESET` to ground, anywhere from 1 kΩ to
 100 kΩ. On the extender it took the VS200 from no POST to booting the
@@ -160,7 +161,9 @@ Where the resistor can live:
   OmniBook, and is the only option for a card sent to someone else.
 
 Bare cards, mask ROM, PRETEC and both SRAMs, have no reset input and are
-unaffected either way.
+unaffected either way. Not every controller card needs it either: Intel's
+Series 2+ card makes its own power-on reset, as Intel's interchangeability
+note AP-606 describes, and boots the 425 with the pin left floating.
 
 ### What turned out not to matter
 
@@ -207,6 +210,7 @@ next measurements are in the open threads.
 | Apple Newton 4 MB | Refused in every configuration, with and without the reset pull-down. Pulls its own `RESET` down. A second mechanism, parked (`NEWTON.md`). |
 | SM9FCSC4M001 | Refused with the tiled 430 image, with and without the pull-down; drives `RESET` low itself. Content verified by a word-path read against the image. Second member of the AMD wall. |
 | Smart Modular 20 MB SM9FA520 | Never reached the slot: A1/A2 bridged. |
+| Intel Series 2+ 20 MB | Boots the OB425 with the stock 425 ABA image, no reset pull-down needed. Writing it needs LINGO 1.13 or later. |
 
 ## Cloning a card
 
@@ -278,9 +282,9 @@ and the unpatched master. The patch is experimental.
 Three filters.
 
 1. Intel-family silicon. Proven in the D slot: 28F008SA (`89/A2`, the
-   PRETEC) and 28F016S5 (`89/14`, the VS200, with the reset fix). Reported:
-   Series 2+ (28F016SA/SV). The one AMD card tried fails for a reason not
-   yet found, so AMD is not a candidate until one boots.
+   PRETEC), 28F016S5 (`89/14`, the VS200, with the reset fix) and
+   28F016SA (`89/A0`, Intel's Series 2+). The AMD cards tried fail for a
+   reason not yet found, so AMD is not a candidate until one boots.
 2. Size: 10 MB or more for the ABA image, 12 MB for ABB and ABD. Any size
    for the 430 image, tiled.
 3. 200 ns.
@@ -288,9 +292,10 @@ Three filters.
 Byte steering, once the first filter here, is not a requirement. "Series 2
 compatible" versus "Series 200 compatible", once called a one-character
 trap, only tells you which Intel chip is inside; both boot. What does
-matter is whether the card carries a controller chip, and that needs the
-reset fix. It is not visible from a listing: if a card hangs before video,
-fit the resistor before blaming the card.
+matter is whether the card carries a controller that holds itself in reset
+when the pin floats: the VS200 class does, Intel's Series 2+ does not. It
+is not visible from a listing: if a card hangs before video, fit the
+resistor before blaming the card.
 
 Candidates. All are candidates until probed.
 
@@ -300,12 +305,13 @@ Candidates. All are candidates until probed.
 - Intel Value Series 100/200 and "Series 200 compatible" cards, Viking
   `VPK1216T5200`, Cisco `MEM-C6K-FLC24M`: the VS200 class, 28F016S5,
   plentiful and cheap. Need the reset fix.
-- Series 2+ (`iMC0xxFLSP`, 28F016SA/SV): reported working; not verified
-  here. This is what most cheap Cisco RSP and 2500 flash cards are. Series
-  2+ is not one chip: `28F016SA` is 12 V Vpp, `28F016SV` is 5/12 V
-  SmartVoltage. Confirm the ID and Vpp on the first one to arrive and
-  correct LINGO's table. These cards carry a controller; expect to need
-  the reset fix.
+- Series 2+ (`iMC0xxFLSP`, 28F016SA): proven. An Intel `S2E20SW` 20 MB
+  card boots the 425 ABA image. This is what most cheap Cisco RSP and 2500
+  flash cards are, and Cisco's label can understate the size: that card
+  says 16 MB and carries 20. The chips take 12 V Vpp. Writing one needs
+  LINGO 1.13 or later, because the card powers up with its block-lock
+  enable set and the 28F016SA keeps stale error bits that older versions
+  never cleared. It needs no reset fix.
 - Centennial `FLxxM-20-11138-xx`: the `-11138` drawing number is sold as
   "Series 2" in the 2 MB size and spans 2-20 MB, which is the 28F008SA
   family's range; Centennial's AMD D-series cards carry `-11113` instead.
@@ -360,8 +366,8 @@ reset fix first, then judge.
 - Whether the D slot's Vcc is switched on by the firmware or up from
   power-on: a meter on the extender's `VCC` during power-on with no card.
   The capture cannot say; its record starts 40 ns before the first read.
-- Controller cards without the fix: the Viking/Cisco 24 MB card and the
-  Series 2+ cards are expected to need it. Verify on the first one.
+- The Viking/Cisco 24 MB card is expected to need the reset fix, being
+  VS200 silicon. Verify on one. The Series 2+ card does not need it.
 - First custom FAT12 D card: HP CIS header + own FAT12 volume + firmware
   at the original offsets, `/TILE`, written with LINGO. The original goal.
 - First custom 1.1S card: a read-only FFS2 volume; format analysis of the
@@ -369,4 +375,6 @@ reset fix first, then judge.
   analysis.
 - The spare region above the image on oversized cards as a second drive.
 - Slower-than-200 ns cards.
+- LINGO: the 28F016SA's 256-byte page buffers (`0Ch`). Series 2+ writes
+  go one word at a time today, about as fast as the PRETEC.
 - LINGO: `ATTR` commands (`ATTRIO` covers it).

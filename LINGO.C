@@ -425,10 +425,65 @@ static int vpp_want(void)
     return need_vpp12 ? 12 : 5;
 }
 
+/* ---- Intel Series 2+ card registers ---------------------------------------
+ * A Series 2+ card (28F016SA chips behind Intel's card ASICs) keeps Intel
+ * registers at even attribute addresses from 4100h (datasheet 290491).
+ * The Write Protection Register at 4104h powers up as 04h: BLKEN, bit 2,
+ * enforces each chip's block lock bits, so a block a router or a cut-off
+ * write left locked refuses erase with status B0.  Clearing BLKEN lets
+ * every block be erased; the register is put back when LINGO finishes.  */
+#define S2P_CSR 0x4100
+#define S2P_WPR 0x4104
+static int s2p_wpr_saved = -1;
+
+static int s2p_card(void)
+{
+    if (cis_manf != 0x0089) return 0;
+    if (cis_jmfr == 0x89 && cis_jinfo == 0xA0) return 1;
+    return id_mfr == 0x89 && id_dev == 0xA0;
+}
+
+static unsigned char attr_rd(unsigned a)
+{
+    unsigned char v;
+    setwin(0, (unsigned long)(a & 0xF000U), 1); dly(2000);
+    v = *wp8(0, a & 0x0FFFU);
+    setwin(0, 0L, 0); dly(2000);
+    return v;
+}
+
+static void attr_wr(unsigned a, unsigned char v)
+{
+    setwin(0, (unsigned long)(a & 0xF000U), 1); dly(2000);
+    *wp8(0, a & 0x0FFFU) = v; dly(2000);
+    setwin(0, 0L, 0); dly(2000);
+}
+
+static void s2p_unlock(void)
+{
+    unsigned char w;
+    if (!s2p_card()) return;
+    w = attr_rd(S2P_WPR);
+    if (w & 0xF8) return;                        /* not the register known */
+    if (!(w & 0x07)) return;                     /* nothing is protected   */
+    s2p_wpr_saved = w;
+    attr_wr(S2P_WPR, 0x00);
+    printf("  Series 2+: block locks overridden for this run"
+           " (WPR %02X -> %02X)\n", w, attr_rd(S2P_WPR));
+}
+
+static void s2p_restore(void)
+{
+    if (s2p_wpr_saved < 0) return;
+    attr_wr(S2P_WPR, (unsigned char)s2p_wpr_saved);
+    s2p_wpr_saved = -1;
+}
+
 static void close_socket(void)
 {
     int i, j;
     vpp_restore();                                   /* Vpp down first      */
+    s2p_restore();                                   /* card registers back */
     for (i = 0; i < 2; i++) for (j = 0; j < 6; j++) wr(winreg[i] + j, svwin[i][j]);
     wr(0x06, sv06);
     if (we_powered) { wr(0x03, sv03); wr(0x02, sv02); }
@@ -543,6 +598,11 @@ static void parse_cis(int show)
                dt[cis_dtype & 7], sp[cis_speed & 7], cis_wps, cis_size >> 10);
     if (cis_jmfr >= 0)
         printf("    JEDEC: mfr 0x%02X info 0x%02X\n", cis_jmfr, cis_jinfo);
+    if (s2p_card()) {
+        unsigned char c = attr_rd(S2P_CSR), w = attr_rd(S2P_WPR);
+        printf("    Series 2+: status %02X, write protect %02X (block locks %s)\n",
+               c, w, (w & 0x04) ? "enforced" : "off");
+    }
 }
 
 /* ---- chip table ----------------------------------------------------------- */
@@ -753,7 +813,7 @@ static int try_cfi_w(void)
         cfi_bufsz = (bl && bl < 8) ? (1U << bl) : 0;
         if (cfi_bufsz > 32) cfi_bufsz = 32;
         *cmem16(0L) = 0xFFFF; dly(20);
-        *cmem16(0L) = 0xF0F0; dly(20);
+        if (ctype != T_INTEL) { *cmem16(0L) = 0xF0F0; dly(20); }
         if (ctype == T_UNKNOWN) {
             if (alg == 1 || alg == 3) ctype = T_INTEL;
             else if (alg == 2)        ctype = T_AMD;
@@ -761,7 +821,7 @@ static int try_cfi_w(void)
         return 1;
     }
     *cmem16(0L) = 0xFFFF; dly(20);
-    *cmem16(0L) = 0xF0F0; dly(20);
+    if (ctype != T_INTEL) { *cmem16(0L) = 0xF0F0; dly(20); }
     return 0;
 }
 
@@ -783,7 +843,7 @@ static int try_cfi(void)
             cfi_bufsz = (bl && bl < 8) ? (1U << bl) : 0;
             if (cfi_bufsz > 32) cfi_bufsz = 32;
             *wp8(0, 0) = 0xFF; dly(20);
-            *wp8(0, 0) = 0xF0; dly(20);
+            if (ctype != T_INTEL) { *wp8(0, 0) = 0xF0; dly(20); }
             if (ctype == T_UNKNOWN) {
                 if (alg == 1 || alg == 3) ctype = T_INTEL;
                 else if (alg == 2)        ctype = T_AMD;
@@ -791,7 +851,7 @@ static int try_cfi(void)
             return 1;
         }
         *wp8(0, 0) = 0xFF; dly(20);
-        *wp8(0, 0) = 0xF0; dly(20);
+        if (ctype != T_INTEL) { *wp8(0, 0) = 0xF0; dly(20); }
     }
     return 0;
 }
@@ -950,6 +1010,7 @@ static long intel_erase_blk(unsigned long baddr)
     for (l = 0; l < nlanes; l++) {
         volatile unsigned char __far *p = cmem(baddr + l);
         unsigned long t0 = ticks(); unsigned char sr;
+        *p = 0x50;                                   /* stale error bits    */
         *p = 0x20; *p = 0xD0;
         for (;;) {
             sr = *p;
@@ -994,6 +1055,7 @@ static long intel_erase_blkw(unsigned long baddr)
     volatile unsigned short __far *p = cmem16(baddr);
     unsigned long t0 = ticks();
     unsigned sr, rdy = srdy();
+    *p = 0x5050;                                     /* stale error bits    */
     *p = 0x2020; *p = 0xD0D0;
     for (;;) {
         sr = *p;
@@ -1661,6 +1723,11 @@ static int op_write(const char *fn)
     if (!confirm()) { fclose(f); return 1; }
 
     vpp_set(vpp_want());
+    if (ctype != T_SRAM && !o_noerase) s2p_unlock();
+    /* A 28F016SA keeps error bits from any command it did not accept -
+     * the probe's CFI query is one - and refuses to report success until
+     * they are cleared; read_array_range sends Clear Status per block.   */
+    if (ctype == T_INTEL) read_array_range(o_off, o_off + len - 1);
 
     if (ctype != T_SRAM && !o_noerase) {
         unsigned long b0 = o_off / blk_bytes,
@@ -1834,6 +1901,7 @@ static int op_erase(void)
            chip_name, nlanes, vpp_want());
     if (!confirm()) return 1;
     vpp_set(vpp_want());
+    s2p_unlock();
     for (b = b0; b <= b1; b++) {
         printf("\r  erasing block %lu / %lu ", b - b0 + 1, b1 - b0 + 1);
         fflush(stdout);
@@ -1992,6 +2060,40 @@ static void amd_word_id(void)
            w2 == w0 ? "" : "   ! did not return to array data");
 }
 
+/* 28F016SA extended status (Intel 290491, tables 11-14): after 71h the
+ * Block and Global Status Registers sit at small chip addresses; on a card
+ * pairing two x8 chips each chip address shows up as a word.  The four
+ * candidate words are printed raw.  At power-up every BSR reads locked
+ * until Upload Status Bits (97h, D0h) copies in the real lock bits.      */
+static void xsr_line(const char *when)
+{
+    unsigned short a, b, c, d;
+    *cmem16(0L) = 0x7171; dly(100);
+    a = *cmem16(2L); b = *cmem16(4L); c = *cmem16(6L); d = *cmem16(8L);
+    *cmem16(0L) = 0xFFFF; dly(100);
+    printf("  %-9s after 71h: +2 %04X  +4 %04X  +6 %04X  +8 %04X\n",
+           when, a, b, c, d);
+}
+
+static void xsr_report(void)
+{
+    unsigned n;
+    unsigned short c = 0;
+    if (s2p_card())
+        printf("  Series 2+: write protect register %02X\n", attr_rd(S2P_WPR));
+    xsr_line("power-up");
+    *cmem16(0L) = 0x5050; dly(100);                  /* clear status        */
+    xsr_line("cleared");
+    *cmem16(0L) = 0x9797; *cmem16(0L) = 0xD0D0;      /* upload status bits  */
+    for (n = 0; n < 60000U; n++) {
+        *cmem16(0L) = 0x7070; c = *cmem16(0L);
+        if ((c & 0x8080) == 0x8080) break;
+    }
+    *cmem16(0L) = 0xFFFF; dly(100);
+    printf("  upload status bits: CSR %04X\n", c);
+    xsr_line("uploaded");
+}
+
 static void op_lanetest(void)
 {
     unsigned short w0, w1, w2;
@@ -2027,6 +2129,7 @@ static void op_lanetest(void)
     w2 = *cmem16(0L);
     printf("  after reset              : %04X%s\n", w2,
            w2 == w0 ? "" : "   ! did not return to array data");
+    if (id_mfr == 0x89 && id_dev == 0xA0 && org == ORG_PAIR) xsr_report();
 }
 
 static void no_pcic(void)
@@ -2113,7 +2216,7 @@ int main(int argc, char **argv)
         printf("that command needs a filename\n"); usage(); return 1;
     }
 
-    printf("LINGO 1.12 - linear flash / SRAM card reader-writer\n");
+    printf("LINGO 1.13 - linear flash / SRAM card reader-writer\n");
 
     crc_init();
 

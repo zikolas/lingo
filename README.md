@@ -194,6 +194,14 @@ judged before buying.
   program or erase, and is then asserted at the voltage the chip actually
   wants — 12 V for the older parts, 5 V otherwise. Where the chip's CFI
   advertises a write buffer, programming uses fast buffered `0xE8` bursts.
+  Every erase starts by clearing the chip's status, since a 28F016SA keeps
+  error bits from any command it did not accept and then reports every
+  later operation as failed.
+- **Intel Series 2+ cards** (28F016SA behind Intel's card ASICs) power up
+  with their block-lock enable set in an attribute-memory register. INFO
+  shows that register; WRITE and ERASE clear it for the run and put it
+  back afterwards, so blocks a router or a cut-off write left locked can
+  be erased.
 - **Chip organization, detected live**: single x8 chips, two x8 chips
   interleaved on the byte lanes, and word-organized x16 parts each get the
   correct command addressing, status masks and erase-block geometry, driven
