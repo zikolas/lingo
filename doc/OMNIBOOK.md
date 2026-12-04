@@ -100,7 +100,7 @@ arrived as 16 MB; the CRC is over the image alone.
 | Apple Newton 4 MB | AMD Am29F017 pair (`01/3D`), controller ASIC | 16-bit OK |
 | Smart Modular 20 MB SM9FA520 | 10 × Sharp LH28F016SC, Smart controller ASIC | A1/A2 bridged, dead |
 | Smart Modular 4 MB SM9FCSC4M001 (Cisco 1600/1700) | 2 × AMD Am29F016 (`01/AD`), Smart controller ASIC | reads double on 8-bit cycles, writes reach both lanes; LINGO 1.11 drives it with word cycles |
-| Intel Series 2+ 20 MB, `S2E20SW`, Cisco-labelled "16MB" | 10 × Intel 28F016SA (`89/A0`), x8 pairs, Intel card ASICs, 12 V Vpp | 16-bit OK, byte lanes isolated |
+| Intel Series 2+ 16 MB, `S2E20SW`, Cisco-labelled "16MB" | 8 × Intel 28F016SA (`89/A0`), 4 x8 pairs, Intel card ASICs, 12 V Vpp. The CIS says 20 MB; the fifth pair is absent | 16-bit OK, byte lanes isolated |
 
 "16-bit OK" and "word-only" are LINGO's `INFO` verdicts on how the card
 answers byte cycles. They decide how LINGO drives the card; whether they
@@ -210,7 +210,7 @@ next measurements are in the open threads.
 | Apple Newton 4 MB | Refused in every configuration, with and without the reset pull-down. Pulls its own `RESET` down. A second mechanism, parked (`NEWTON.md`). |
 | SM9FCSC4M001 | Refused with the tiled 430 image, with and without the pull-down; drives `RESET` low itself. Content verified by a word-path read against the image. Second member of the AMD wall. |
 | Smart Modular 20 MB SM9FA520 | Never reached the slot: A1/A2 bridged. |
-| Intel Series 2+ 20 MB | Boots the OB425 with the stock 425 ABA image, no reset pull-down needed. Writing it needs LINGO 1.13 or later. |
+| Intel Series 2+ 16 MB | Boots the OB425 with the stock 425 ABA image, no reset pull-down needed. Writing it needs LINGO 1.13 or later. |
 
 ## Cloning a card
 
@@ -305,13 +305,17 @@ Candidates. All are candidates until probed.
 - Intel Value Series 100/200 and "Series 200 compatible" cards, Viking
   `VPK1216T5200`, Cisco `MEM-C6K-FLC24M`: the VS200 class, 28F016S5,
   plentiful and cheap. Need the reset fix.
-- Series 2+ (`iMC0xxFLSP`, 28F016SA): proven. An Intel `S2E20SW` 20 MB
-  card boots the 425 ABA image. This is what most cheap Cisco RSP and 2500
-  flash cards are, and Cisco's label can understate the size: that card
-  says 16 MB and carries 20. The chips take 12 V Vpp. Writing one needs
-  LINGO 1.13 or later, because the card powers up with its block-lock
-  enable set and the 28F016SA keeps stale error bits that older versions
-  never cleared. It needs no reset fix.
+- Series 2+ (`iMC0xxFLSP`, 28F016SA): proven. An Intel `S2E20SW` card
+  boots the 425 ABA image. This is what most cheap Cisco RSP and 2500
+  flash cards are. Trust the label, not the CIS: the `S2E20SW` CIS says
+  20 MB on every card, but the 16MB-labelled ones carry four 4 MB chip
+  pairs and only the 20MB-labelled ones carry five; the 8 MB `S2E8 SW`
+  states its size correctly. `LINGO /PROBE` counts the pairs that answer.
+  The chips take 12 V Vpp and need no reset fix. Writing one needs LINGO
+  1.14 or later: the card powers up with its block-lock enable set, the
+  28F016SA keeps stale error bits that older versions never cleared, and
+  on a whole batch of Cisco cards one chip refuses every erase until its
+  lock status is uploaded in the same power cycle (see below).
 - Centennial `FLxxM-20-11138-xx`: the `-11138` drawing number is sold as
   "Series 2" in the 2 MB size and spans 2-20 MB, which is the 28F008SA
   family's range; Centennial's AMD D-series cards carry `-11113` instead.
@@ -344,10 +348,35 @@ LINGO /PROBE
     PROBE: ... id 89/xx or B0/xx   Intel-family silicon: candidate
     WORD-ONLY card                 fine, LINGO uses word cycles
     id 01/xx                       AMD: unproven in the D slot
+    N of M chip pairs answer       the card's real size, whatever the CIS says
 ```
 
 Then a 425 image in the D slot is the test. A hang before video means the
 reset fix first, then judge.
+
+### Series 2+ cards that will not erase
+
+Of a batch of seven Cisco Series 2+ cards (`S2E20SW` and `S2E8 SW`), five
+arrived with Cisco data on only one chip, the high-byte chip of the first
+4 MB pair, and two arrived blank. On the three tried with LINGO 1.13, that
+chip refused every block erase with status `B0`, while every other chip
+erased normally. It answered ID and status commands, saw good Vpp, and
+reported its blocks unlocked.
+
+Intel's 28F016SA datasheet (290489) explains it. `B0` is erase error plus
+write error, which the datasheet calls an improper command sequence. When
+the chip's `WP#` pin is low, "those locked blocks as reflected by the
+Block-Lock Status bits (BSR.6), are protected", and "upon device power-up,
+all BSR lock-bits come up locked" until the Upload Status Bits command is
+issued. So an erase in a fresh power cycle is refused until the upload.
+Apparently the card keeps `WP#` low on that one chip even after the
+lock-enable register is cleared; why that chip, and why the first Series 2+
+card tested was not affected, is not known.
+
+LINGO 1.14 uploads the lock status of every chip pair before any Series 2+
+erase or write, and prints what each pair answers. On all seven cards the
+line reads `B080` for the first pair, the two blank ones included, and
+every block then erases.
 
 ## Open threads
 

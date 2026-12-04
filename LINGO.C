@@ -97,6 +97,7 @@ static int org = ORG_X8;
 static int ctype = T_UNKNOWN;
 static int nlanes = 1;                    /* interleaved byte lanes: 1 or 2  */
 static unsigned char id_mfr = 0, id_dev = 0;
+#define CARD_REACH 0x4000000UL       /* 82365 window: 14 page bits = 64 MB */
 static const char *chip_name = "unknown";
 static unsigned long chip_kb = 0;         /* per-chip size, KB (informative) */
 static unsigned long blkkb = 0;           /* per-chip erase block, KB        */
@@ -459,17 +460,74 @@ static void attr_wr(unsigned a, unsigned char v)
     setwin(0, 0L, 0); dly(2000);
 }
 
+/* A 28F016SA powers up with every block's lock status reading "locked"
+ * until Upload Status Bits (97h, D0h) copies in the real lock bits (Intel
+ * 290491, table 11 note 2).  Do that on every chip pair, in this power
+ * cycle, before anything is erased; report what each pair answers.     */
+static void s2p_upload(void)
+{
+    unsigned long pair = (unsigned long)chip_kb * 1024UL * nlanes, a;
+    unsigned n, k = 0;
+    if (!use16 || org != ORG_PAIR || !pair || !card_size) return;
+    printf("  Series 2+ lock upload:");
+    for (a = 0; a < card_size && a < CARD_REACH; a += pair) {
+        volatile unsigned short __far *p;
+        unsigned short c = 0;
+        p = cmem16(a); *p = 0x5050; dly(50);     /* clear status        */
+        p = cmem16(a); *p = 0x9797; *p = 0xD0D0;
+        for (n = 0; n < 60000U; n++) {
+            *p = 0x7070; c = *p;
+            if ((c & 0x8080) == 0x8080) break;
+        }
+        *p = 0xFFFF; dly(50);
+        if (++k <= 10) printf(" %04X", c);       /* one 80-column line  */
+        else if (k == 11) printf(" +");
+    }
+    printf("\n");
+}
+
+/* Which chip pairs exist?  A card can carry fewer chips than its CIS
+ * claims (Cisco sold Series 2+ 16 MB cards with the 20 MB CIS), and a
+ * read cannot tell blank chips from empty address space - both read FF.
+ * On any Intel card built as byte-lane pairs (Series 2: 28F008SA, 2 MB a
+ * pair; Series 2+: 28F016SA, 4 MB) Read ID answers 8989 from a pair that
+ * is there and FFFF from nothing.  ID commands only: INFO runs this under
+ * /PROBE.                                                                */
+static void pair_check(void)
+{
+    unsigned long pair = (unsigned long)chip_kb * 1024UL * nlanes, a;
+    unsigned n = 0, got = 0;
+    if (ctype != T_INTEL || !use16 || org != ORG_PAIR || !pair || !card_size)
+        return;
+    printf("    pair IDs, %luK each:", pair >> 10);
+    for (a = 0; a < card_size && a < CARD_REACH; a += pair) {
+        volatile unsigned short __far *p;
+        unsigned short w;
+        p = cmem16(a); *p = 0x5050; *p = 0x9090; dly(50);
+        w = *p;
+        *p = 0xFFFF; dly(50);
+        n++;
+        if (w == 0x8989) got++;
+        if (n <= 10) printf(" %04X", w);
+        else if (n == 11) printf(" +");
+    }
+    printf("\n    %u of %u chip pairs answer = %luK of %luK\n",
+           got, n, (pair >> 10) * got, card_size >> 10);
+}
+
 static void s2p_unlock(void)
 {
     unsigned char w;
     if (!s2p_card()) return;
     w = attr_rd(S2P_WPR);
     if (w & 0xF8) return;                        /* not the register known */
-    if (!(w & 0x07)) return;                     /* nothing is protected   */
-    s2p_wpr_saved = w;
-    attr_wr(S2P_WPR, 0x00);
-    printf("  Series 2+: block locks overridden for this run"
-           " (WPR %02X -> %02X)\n", w, attr_rd(S2P_WPR));
+    if (w & 0x07) {
+        s2p_wpr_saved = w;
+        attr_wr(S2P_WPR, 0x00);
+        printf("  Series 2+: block locks overridden for this run"
+               " (WPR %02X -> %02X)\n", w, attr_rd(S2P_WPR));
+    }
+    s2p_upload();
 }
 
 static void s2p_restore(void)
@@ -1531,7 +1589,7 @@ static int op_info(void)
                    "           so the bytes a probe saves and restores cannot be\n"
                    "           trusted. Re-seat the card and retry.\n",
                    SETTLE_CAP_MS / 1000);
-        else { probe_card(); show_probe(); }
+        else { probe_card(); show_probe(); pair_check(); }
     } else {
         printf("    (add /PROBE to ask the chip itself - it writes ID commands)\n");
     }
@@ -1542,7 +1600,6 @@ static int op_info(void)
  * mapping reaches: an address past that wraps silently to the bottom of
  * the card.  Offsets are tested before lengths and lengths by subtraction,
  * so nothing here can overflow.  len 0 checks the offset alone.          */
-#define CARD_REACH 0x4000000UL
 static int range_ok(unsigned long off, unsigned long len)
 {
     unsigned long lim = (card_size && card_size < CARD_REACH) ? card_size : CARD_REACH;
@@ -2216,7 +2273,7 @@ int main(int argc, char **argv)
         printf("that command needs a filename\n"); usage(); return 1;
     }
 
-    printf("LINGO 1.13 - linear flash / SRAM card reader-writer\n");
+    printf("LINGO 1.14 - linear flash / SRAM card reader-writer\n");
 
     crc_init();
 

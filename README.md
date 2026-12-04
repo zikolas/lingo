@@ -62,7 +62,9 @@ LINGO [INFO|READ f|WRITE f|ERASE|VERIFY f] [options]
 
   INFO [/PROBE]     socket + CIS facts (default command)
   /PROBE            also ask the chip itself - WRITES ID commands to the
-                    card; INFO on its own never writes
+                    card; INFO on its own never writes. On Intel cards
+                    built as chip pairs it also counts the pairs that
+                    answer, which is the card's real size
   READ  file        dump card -> file (read-only)
   WRITE file        erase + program + verify file -> card
   ERASE             erase /LEN bytes at /OFF, or /ALL
@@ -200,8 +202,13 @@ judged before buying.
 - **Intel Series 2+ cards** (28F016SA behind Intel's card ASICs) power up
   with their block-lock enable set in an attribute-memory register. INFO
   shows that register; WRITE and ERASE clear it for the run and put it
-  back afterwards, so blocks a router or a cut-off write left locked can
-  be erased.
+  back afterwards, and upload every chip pair's lock status first, in the
+  same power cycle. Without the upload, a chip whose write-protect pin the
+  card holds low treats every block as locked and refuses to erase it.
+- **Real card size**: a read cannot tell blank chips from empty address
+  space, since both read `FF`, and some CIS entries overstate the size.
+  `INFO /PROBE` asks each chip pair for its ID and reports how many
+  answer. Give that size with `/SIZE` for whole-card operations.
 - **Chip organization, detected live**: single x8 chips, two x8 chips
   interleaved on the byte lanes, and word-organized x16 parts each get the
   correct command addressing, status masks and erase-block geometry, driven
