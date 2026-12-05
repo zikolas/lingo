@@ -58,7 +58,14 @@ In the CISDUMP tradition:
   and restored exactly. A card found already powered stays powered; only a
   card LINGO powered up itself is powered back down.
 - WRITE and ERASE show a full plan (chip, blocks to be erased, Vpp) and ask
-  before touching anything (`/Y` skips the prompt for scripted use).
+  before touching anything (`/Y` skips the prompt for scripted use). READ
+  asks before it replaces an existing file, so a READ typed for a VERIFY
+  cannot overwrite a master image.
+- Every command reads the CIS before it touches common memory, and
+  refuses a card whose CIS says it is an I/O or ATA card: there, common
+  memory is the device's registers, where even a read can change state.
+  `/TYPE` overrides a CIS that is wrong. Hex view shows such a card's
+  attribute memory only.
 - Offsets and lengths are checked against the card, and against the 64 MB
   the controller can map, before anything is read, programmed or erased.
 
@@ -73,7 +80,7 @@ get the same tool as before.
   width and wait states, the chip, and the size, with the chip-pair count
   after a Probe. It clears when the card leaves the socket.
 - The Actions list holds Info, Probe, Hex view, Read to file, Write file,
-  Verify file, Erase, Tools (lane test, Vpp test, save the log), Socket
+  Verify file, Erase, Tools (lane test, save the log), Socket
   and Options. Each has a letter key, and the status bar says what the
   highlighted one does and whether it writes to the card.
 - The Log shows what the command line prints. Every run starts with the
@@ -124,7 +131,6 @@ LINGO [INFO|READ f|WRITE f|ERASE|VERIFY f] [options]
   WRITE file        erase + program + verify file -> card
   ERASE             erase /LEN bytes at /OFF, or /ALL
   VERIFY file       compare card against file (Esc stops)
-  VPPTEST           report what the socket's Vpp switch accepts (writes nothing)
   LANETEST          do byte writes reach one lane or both? (Intel flash;
                     read-ID and read-array commands only, Vpp off)
                     with /TYPE AMD: identify AMD chips through word cycles
@@ -316,8 +322,8 @@ judged before buying.
 - **Vpp is asserted only around a program or erase**, at the voltage that
   chip needs, and dropped again afterwards. Reading, identifying and CIS
   parsing all run with the programming rail off. If a program or erase comes
-  back `Vpp low`, the socket never supplied it — `VPPTEST` and `/VDIAG` show
-  what the hardware actually did.
+  back `Vpp low`, the socket never supplied it — `/VDIAG` shows every
+  change LINGO made to the socket's power register.
 - A freshly erased flash card has a blank CIS (all `FF`); give `/SIZE` (or
   `/LEN`) until an image with a CIS is written back.
 - Multi-bank cards identified only by chip ID (no CIS) report the size of

@@ -457,7 +457,7 @@ static const char *const act_hint[NACT] = {
     "Erase, program and verify a file onto the card",
     "Compare the card with a file - read-only",
     "Erase the whole card or a range of it",
-    "Lane test, Vpp test, save the log",
+    "Lane test, save the log",
     "Move to the next PCMCIA socket",
     "Offset, length, chip type, Vpp and the other settings",
     "Leave LINGO - LINGO /? lists the command-line form" };
@@ -1344,8 +1344,8 @@ static int pick_file(const char *title, int save, char *out, const char *def)
 
 static int tui_run(int cmd, const char *fn, int fl)
 {
-    static const char *const cn[7] = { "INFO", "READ", "WRITE", "ERASE",
-                                       "VERIFY", "VPPTEST", "LANETEST" };
+    static const char *const cn[6] = { "INFO", "READ", "WRITE", "ERASE",
+                                       "VERIFY", "LANETEST" };
     char args[200], line[400];
     unsigned long so = op.off, sl = op.len;
     const char *base;
@@ -1482,15 +1482,13 @@ static int popup(const char *title, const char *const *it, int n)
 
 static void do_tools(void)
 {
-    static const char *const it[3] = {
+    static const char *const it[2] = {
         "~L~ane test   do byte writes reach one chip or both?",
-        "~V~pp test    what the socket's Vpp switch accepts",
         "~S~ave log    write the log to a file" };
-    int r = popup(" Tools ", it, 3);
+    int r = popup(" Tools ", it, 2);
     draw_main();
     if (r == 0) tui_run(C_LANETEST, NULL, 0);
-    else if (r == 1) tui_run(C_VPPTEST, NULL, 0);
-    else if (r == 2) save_log();
+    else if (r == 1) save_log();
 }
 
 static void do_socket(void)
@@ -1547,7 +1545,7 @@ static void do_help(void)
 #define HV_ATTR 1
 #define HV_FILE 2
 #define HV_NONE 0xFFFFFFFFUL
-static int hv_src = -1, hv_sock = 0, hv_bad = 0;
+static int hv_src = -1, hv_sock = 0, hv_bad = 0, hv_io = 0;
 static FILE *hv_f;
 static unsigned long hv_size, hv_pos, hv_hl = HV_NONE;
 static unsigned hv_hn;
@@ -1579,11 +1577,17 @@ static int hv_card(int src)
         tui_text(t);
         show_status();
         if (!wait_ready()) printf("  ! card never came READY - reads may be wrong\n");
-        detect_w16();
-        tune_ws();
         read_cis(); parse_cis(0); resolve_geom();
+        /* an I/O or ATA card's common memory is its registers, where a
+         * read can change state: show its attribute memory only        */
+        hv_io = io_card() && !o_type;
+        if (!hv_io) { detect_w16(); tune_ws(); }
         snap_take();
         hv_bad = win_mismatch || settle_allzero || settle_unstable;
+    }
+    if (src == HV_CARD && hv_io) {
+        strcpy(hv_msg, "not a memory card - attribute memory only");
+        src = HV_ATTR;
     }
     hv_src = src;
     hv_size = (src == HV_ATTR) ? 0x8000UL
@@ -1690,6 +1694,7 @@ static void hv_draw(void)
     vfill(rows - 1, 0, 80, ' ', A_BAR);
     vstr(rows - 1, 1, hv_msg[0] ? hv_msg :
          hv_src == HV_FILE ? "G go to  F find  N next  C the card  O another file  Esc back" :
+         hv_src == HV_ATTR && hv_io ? "G go to  F find  N next  O open a file  Esc back" :
          hv_src == HV_ATTR ? "G go to  F find  N next  A common memory  O open a file  Esc back" :
                              "G go to  F find  N next  A attribute memory  O open a file  Esc back",
          A_BAR, 78);

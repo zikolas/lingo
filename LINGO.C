@@ -42,6 +42,7 @@
 #include <conio.h>
 #include <dos.h>
 #include <bios.h>
+#include <io.h>
 
 #define LINGO_VER "2.0"
 
@@ -1771,6 +1772,17 @@ static int file_len(FILE *f, unsigned long *out)
     return 1;
 }
 
+/* an existing file, not a device such as NUL or CON */
+static int file_there(const char *fn)
+{
+    FILE *f = fopen(fn, "rb");
+    int r;
+    if (!f) return 0;
+    r = !isatty(fileno(f));
+    fclose(f);
+    return r;
+}
+
 static int op_read(const char *fn)
 {
     FILE *f;
@@ -1789,6 +1801,13 @@ static int op_read(const char *fn)
         printf("  (clamped to card size: %lu bytes)\n", len);
     }
     if (!range_ok(o_off, len)) return 1;             /* the 64 MB reach     */
+    /* A READ typed for a VERIFY, or one replayed by a remote link, would
+     * replace a master image with whatever card is in the socket.  The
+     * full screen asks in its own dialog before it gets here.           */
+    if (!tui_on && !o_yes && file_there(fn)) {
+        printf("  %s already exists - READ will replace it\n", fn);
+        if (!confirm()) { printf("  left as it was\n"); return 1; }
+    }
     f = fopen(fn, "wb");
     if (!f) { printf("  ! cannot create %s\n", fn); return 1; }
     printf("  READ %lu bytes @ 0x%lX -> %s\n", len, o_off, fn);
@@ -2185,7 +2204,6 @@ static void usage(void)
     printf("  VERIFY file       compare card to file (Esc stops)\n");
     printf("Options: /S n socket, /OFF n, /LEN n, /SIZE n, /BLK n (nums: 0x.., K, M)\n");
     printf("  /TYPE INTEL|AMD|SRAM, /X1 /X2 lanes, /VPP 0|5|12, /SEG n (def D000)\n");
-    printf("  VPPTEST  check what the socket's Vpp switch accepts (writes nothing)\n");
     printf("  LANETEST do byte writes reach one lane or both? (Intel; ID cmds)\n"
            "           with /TYPE AMD: identify AMD chips through word cycles\n");
     printf("  /VDIAG trace Vpp changes; /S n socket 0-7 (chip 3E0+(n&~1), bank n&1)\n");
@@ -2197,33 +2215,6 @@ static void usage(void)
 
 /* Nothing answered at any of the four index ports. On a machine whose
  * bridges are set to CardBus this is the normal state, not a fault. */
-/* VPPTEST: drive the socket's Vpp field through off/Vcc/12V and report what
- * reg 0x02 reads back. Issues no flash command and touches no card memory,
- * so it is safe on any card - but a register that accepts the encoding is
- * only half the answer: whether the board actually generates 12V can be
- * settled only by a part that refuses to program without it. */
-static void op_vpptest(void)
-{
-    static int lv[3] = { 0, 5, 12 };
-    unsigned char got[3];
-    int i;
-    printf("  reg 0x02 as found: %02X\n", rd(0x02));
-    for (i = 0; i < 3; i++) {
-        vpp_set(lv[i]);
-        got[i] = rd(0x02);
-        printf("    Vpp %2dV -> 0x02 = %02X  (Vpp1 %d, Vpp2 %d)\n",
-               lv[i], got[i], got[i] & 3, (got[i] >> 2) & 3);
-    }
-    vpp_restore();
-    printf("  restored: %02X\n", rd(0x02));
-    if ((got[2] & 0x0F) != 0x0A)
-        printf("  ! this socket did not take the 12V encoding - a 12V-only\n"
-               "    part cannot be programmed here.\n");
-    else
-        printf("  the 12V encoding sticks. Whether the board really makes\n"
-               "  12V still needs a 12V part to program successfully.\n");
-}
-
 /* LANETEST: does a byte WRITE through the 16-bit window reach only the lane
  * it was aimed at? INFO checks the read side of lane steering; this is the
  * write side, which a host exercises with any byte write. On Intel flash
@@ -2348,8 +2339,7 @@ static void no_pcic(void)
 #define C_WRITE 2
 #define C_ERASE 3
 #define C_VERIFY 4
-#define C_VPPTEST 5
-#define C_LANETEST 6
+#define C_LANETEST 5
 
 /* Run one command with the options as they stand, on socket o_sock or the
  * first socket holding a card.  The command line calls this once; the TUI
@@ -2420,6 +2410,21 @@ static int run_cmd(int cmd, const char *fn)
         close_socket();
         return 1;
     }
+    /* Know the card before reading its common memory: on an I/O or ATA
+     * card that space is device registers, where even a read can change
+     * state (an ATA status read clears the drive's interrupt, a data read
+     * takes bytes from its sector buffer).  /TYPE overrides a wrong CIS. */
+    read_cis(); parse_cis(0);
+    if (io_card() && !o_type) {
+        if (cis_funcid >= 0)
+            printf("  ! not a linear flash or SRAM card (CIS: %s function)\n",
+                   funcid_name(cis_funcid));
+        else
+            printf("  ! not a linear flash or SRAM card (CIS: no memory device)\n");
+        printf("    refusing; /TYPE INTEL, AMD or SRAM overrides a wrong CIS\n");
+        close_socket();
+        return 1;
+    }
     detect_w16();
     tune_ws();
     if (byte_broken) {
@@ -2436,7 +2441,6 @@ static int run_cmd(int cmd, const char *fn)
     case C_WRITE:  ret = op_write(fn);  break;
     case C_ERASE:  ret = op_erase();    break;
     case C_VERIFY: ret = op_verify(fn); break;
-    case C_VPPTEST: op_vpptest(); ret = 0; break;
     case C_LANETEST: op_lanetest(); ret = 0; break;
     }
     close_socket();
@@ -2506,7 +2510,6 @@ int main(int argc, char **argv)
         else if (!stricmp(a, "WRITE"))  cmd = C_WRITE;
         else if (!stricmp(a, "ERASE"))  cmd = C_ERASE;
         else if (!stricmp(a, "VERIFY")) cmd = C_VERIFY;
-        else if (!stricmp(a, "VPPTEST")) cmd = C_VPPTEST;
         else if (!stricmp(a, "LANETEST")) cmd = C_LANETEST;
         else if (!fn) fn = a;
         else { printf("unexpected argument: %s\n", a); usage(); return 1; }
