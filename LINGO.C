@@ -7,7 +7,8 @@
  * saved/restored, a card found powered is left exactly as found, and the
  * default READ / INFO paths never write a single byte to the card.
  *
- * Usage:  LINGO [command] [file] [options]
+ * Usage:  LINGO                     full-screen interface (LINGOTUI.C)
+ *         LINGO [command] [file] [options]
  *   INFO             show socket + CIS + card facts (default command)
  *        /PROBE      also identify the chip live (JEDEC/CFI/SRAM probe -
  *                    writes ID commands to the card, restores SRAM bytes)
@@ -31,13 +32,46 @@
  *   /Y               don't ask for confirmation
  *   numbers take hex (0x...) and K/M suffixes, e.g. /OFF 0x20000 /LEN 512K
  *
- * Build: BUILD.BAT   (Open Watcom 1.9, wcc -ms -ox, C89)
+ * Build: BUILD.BAT   (Open Watcom 1.9, wcc -ms -ox, C89; LINGOTUI.C is
+ *        included at the end of this file)
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 #include <conio.h>
 #include <dos.h>
+#include <bios.h>
+
+#define LINGO_VER "2.0"
+
+/* ---- output ----------------------------------------------------------------
+ * Every message goes through lprintf: to stdout on the command line, into
+ * the log pane when the full-screen interface is running.  printf is
+ * redefined to it here, below the library headers, so the engine reads
+ * exactly as before and the log holds the same text the console would.    */
+static int tui_on = 0;
+static void tui_text(const char *s);                /* LINGOTUI.C           */
+static void tui_progress(const char *what, unsigned long done,
+                         unsigned long total, int kunits);
+static int  tui_confirm(void);
+static char outbuf[512];
+
+static int lprintf(const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    va_start(ap, fmt);
+    if (tui_on) {
+        n = _vbprintf(outbuf, sizeof(outbuf), fmt, ap);
+        tui_text(outbuf);
+    } else {
+        n = vprintf(fmt, ap);
+    }
+    va_end(ap);
+    return n;
+}
+#define printf lprintf
 
 /* An 82365-class chip drives two sockets and answers at one of four index
  * ports. Socket s lives on the chip at 0x3E0 + (s & ~1), bank (s & 1) * 0x40 -
@@ -115,6 +149,17 @@ static unsigned long cis_size = 0;
 static int cis_jmfr = -1, cis_jinfo = -1;
 static int cis_manf = -1, cis_prod = -1;
 static int cis_funcid = -1;   /* CISTPL_FUNCID: 1 = memory card           */
+static char cis_vers[128];    /* CISTPL_VERS_1 strings, '|' between them  */
+
+/* ---- what the last run learned, kept for the TUI card panel ------------- */
+static int cur_sock = -1;     /* socket the last run used                 */
+static unsigned char sock_stat;   /* its status register 0x01             */
+static int sock_open = 0;     /* open_socket found a card and mapped it   */
+static int cis_read = 0;      /* read_cis ran                             */
+static int win_known = 0;     /* detect_w16 ran                           */
+static int probed = 0;        /* the chip was asked (probe_card ran)      */
+static unsigned pairs_n = 0, pairs_got = 0;   /* pair_check results        */
+static int s2p_csr = -1, s2p_wpr = -1;        /* Series 2+ registers seen  */
 
 /* ---- polite two-window socket access ------------------------------------ */
 /* Window 0 stays on card address 0 (common memory; flipped to attribute for
@@ -216,7 +261,7 @@ static void detect_w16(void)
     int i, same = 1, doubled = 1, wordable = 0;
     unsigned char b8[64];
     unsigned short w16[32];
-    use16 = 0; byte_broken = 0;
+    use16 = 0; byte_broken = 0; win_known = 1;
     if (o_w8) return;
     if (o_w16) { win1_datasize(1); use16 = 1; byte_broken = 1; return; }
     for (i = 0; i < 64; i++) b8[i] = *cmem((unsigned long)i);
@@ -353,9 +398,30 @@ static int wait_power_good(void)
     return 0;
 }
 
+/* Every socket starts from nothing known about the card.  The command line
+ * runs once per process, but the TUI runs many commands in one, and a READ
+ * must not size itself from a chip a PROBE found on a card since pulled.   */
+static void reset_facts(void)
+{
+    ctype = T_UNKNOWN; nlanes = 1; org = ORG_X8; id_mfr = id_dev = 0;
+    chip_name = "unknown"; chip_kb = 0; blkkb = 0; blk_bytes = 0;
+    card_size = 0; need_vpp12 = 0; amd_a1 = 0x555; amd_a2 = 0x2AA;
+    cfi_size = 0; cfi_blk = 0; cfi_bufsz = 0;
+    use16 = 0; byte_broken = 0; lane_ok = -1; cur_ws = 0;
+    settle_ms = 0; settle_allff = 0; settle_allzero = 0;
+    win_mismatch = 0; settle_unstable = 0;
+    cis_present = 0; cis_dtype = -1; cis_wps = -1; cis_speed = -1;
+    cis_size = 0; cis_jmfr = -1; cis_jinfo = -1; cis_manf = -1;
+    cis_prod = -1; cis_funcid = -1; cis_vers[0] = 0;
+    probed = 0; pairs_n = pairs_got = 0; s2p_csr = s2p_wpr = -1;
+    sock_open = 0; cis_read = 0; win_known = 0;
+}
+
 static int open_socket(void)
 {
     int i, w0, w1;
+    reset_facts();
+    sock_stat = rd(0x01);
     if ((rd(0x01) & 0x0C) != 0x0C) return 0;         /* no card present     */
     sv02 = rd(0x02); sv03 = rd(0x03); sv06 = rd(0x06);
     was_io = (sv03 & 0x20) != 0;
@@ -375,6 +441,8 @@ static int open_socket(void)
     dly(20000);
     cur_pageB = 0xFFFFFFFFL;
     if (we_powered) settle_socket();
+    sock_stat = rd(0x01);                            /* READY after power   */
+    sock_open = 1;
     return 1;
 }
 
@@ -513,6 +581,7 @@ static void pair_check(void)
     }
     printf("\n    %u of %u chip pairs answer = %luK of %luK\n",
            got, n, (pair >> 10) * got, card_size >> 10);
+    pairs_n = n; pairs_got = got;
 }
 
 static void s2p_unlock(void)
@@ -563,6 +632,7 @@ static unsigned char cisbuf[512];
 static void read_cis(void)
 {
     unsigned i;
+    cis_read = 1;
     setwin(0, 0L, 1); dly(5000);                     /* attribute space     */
     for (i = 0; i < sizeof(cisbuf); i++) cisbuf[i] = *wp8(0, i * 2);
     setwin(0, 0L, 0); dly(5000);                     /* back to common      */
@@ -591,6 +661,23 @@ static void parse_device_tuple(unsigned char *b, int n)
     }
 }
 
+/* A label and a long value inside 79 columns: break at a '|' or a space
+ * where one falls in the second half of the line, indent what follows.   */
+static void print_wrapped(const char *label, const char *s)
+{
+    int lw = (int)strlen(label), w = 79 - lw, n;
+    printf("%s", label);
+    for (;;) {
+        n = (int)strlen(s);
+        if (n <= w) { printf("%s\n", s); return; }
+        n = w;
+        while (n > w / 2 && s[n - 1] != '|' && s[n - 1] != ' ') n--;
+        if (n <= w / 2) n = w;
+        printf("%.*s\n%*s", n, s, lw, "");
+        s += n;
+    }
+}
+
 static void parse_cis(int show)
 {
     static const char *dt[8] = { "NULL","ROM","OTPROM","EPROM",
@@ -600,7 +687,7 @@ static void parse_cis(int show)
     int off = 0, guard = 0;
     cis_present = 0; cis_dtype = -1; cis_wps = -1; cis_speed = -1;
     cis_size = 0; cis_jmfr = -1; cis_jinfo = -1; cis_manf = -1; cis_prod = -1;
-    cis_funcid = -1;
+    cis_funcid = -1; cis_vers[0] = 0;
     for (;;) {
         int code, link, i;
         unsigned char body[254];
@@ -630,14 +717,15 @@ static void parse_cis(int show)
             if (link >= 1) cis_funcid = body[0];
             break;
         case 0x15:                                   /* CISTPL_VERS_1       */
-            if (show) {
-                printf("    VERS_1: ");
-                for (i = 2; i < link; i++) {
+            {
+                int k = 0;
+                for (i = 2; i < link && k < (int)sizeof(cis_vers) - 1; i++) {
                     unsigned char c = body[i];
                     if (c == 0xFF) break;
-                    putchar(c ? c : '|');
+                    cis_vers[k++] = c ? ((c < 0x20 || c > 0x7E) ? '.' : c) : '|';
                 }
-                printf("\n");
+                while (k && cis_vers[k - 1] == '|') k--;
+                cis_vers[k] = 0;
             }
             break;
         default:
@@ -650,6 +738,7 @@ static void parse_cis(int show)
         printf("    CIS: none/blank (fresh flash card? use /SIZE for full ops)\n");
         return;
     }
+    if (cis_vers[0]) print_wrapped("    VERS_1: ", cis_vers);
     if (cis_manf >= 0) printf("    MANFID: %04X / %04X\n", cis_manf, cis_prod);
     if (cis_dtype >= 0)
         printf("    DEVICE: %s, speed %s, WPS=%d, size %luK\n",
@@ -660,6 +749,7 @@ static void parse_cis(int show)
         unsigned char c = attr_rd(S2P_CSR), w = attr_rd(S2P_WPR);
         printf("    Series 2+: status %02X, write protect %02X (block locks %s)\n",
                c, w, (w & 0x04) ? "enforced" : "off");
+        s2p_csr = c; s2p_wpr = w;
     }
 }
 
@@ -941,6 +1031,7 @@ static void probe_card(void)
     chip_name = "unknown"; chip_kb = 0; blkkb = 0;
     cfi_size = 0; cfi_blk = 0; cfi_bufsz = 0; need_vpp12 = 0;
     amd_a1 = 0x555; amd_a2 = 0x2AA;
+    probed = 1;
 
     if (rd(0x01) & 0x10) {
         /* WP switch on: card ignores all writes, so a live (write-based)
@@ -1030,18 +1121,25 @@ static const char *orgname(void)
 
 static void show_probe(void)
 {
+    static const char ind[] = "           ";        /* under the PROBE text */
+    int flash = (ctype == T_INTEL || ctype == T_AMD || ctype == T_SERIES1);
+    int more = 0;
     printf("    PROBE: %s", type_name(ctype));
-    if (ctype == T_INTEL || ctype == T_AMD || ctype == T_SERIES1) {
+    if (flash)
         printf(", id %02X/%02X = %s %s", id_mfr, id_dev, chip_name, orgname());
-        if (blk_bytes) printf(", block %luK", blk_bytes >> 10);
-        if (ctype == T_INTEL) printf(", Vpp %s", need_vpp12 ? "12V" : "5V");
+    printf("\n");
+    if (flash && blk_bytes) { printf("%sblock %luK", ind, blk_bytes >> 10); more = 1; }
+    if (ctype == T_INTEL) {
+        printf("%sVpp %s", more ? ", " : ind, need_vpp12 ? "12V" : "5V");
+        more = 1;
     }
     if (cfi_size) {
-        printf(" [CFI: chip %luK blk %luK", cfi_size >> 10, cfi_blk >> 10);
+        printf("%sCFI chip %luK blk %luK", more ? ", " : ind,
+               cfi_size >> 10, cfi_blk >> 10);
         if (cfi_bufsz) printf(" buf %u", cfi_bufsz);
-        printf("]");
+        more = 1;
     }
-    printf("\n");
+    if (more) printf("\n");
     if (card_size) printf("    SIZE: %luK%s\n", card_size >> 10,
                           (!o_size && !cis_size) ? " (from chip id - multi-bank cards may be larger)" : "");
     else printf("    SIZE: unknown - pass /SIZE or /LEN for full-card ops\n");
@@ -1450,12 +1548,39 @@ static void buf_to_card(unsigned long addr, unsigned char *src, unsigned n)
     }
 }
 
-/* throttled: only every 256K (or at the end) - console output costs time */
+/* throttled: only every 256K (or at the end) - console output costs time.
+ * The TUI also gets every call for its progress bar.                      */
+/* Esc stops a READ or a VERIFY between buffers: both only read the card,
+ * so stopping costs nothing but the rest of the run.  On the command line
+ * only an Esc is taken from the BIOS buffer, so type-ahead survives; the
+ * full screen drops other keys, which mean nothing during a run.         */
+static int can_stop = 0, stopped = 0;
+static int esc_hit(void)
+{
+    unsigned k;
+    if (!can_stop) return 0;
+    while ((k = _bios_keybrd(_KEYBRD_READY)) != 0) {
+        if ((k & 0xFF) == 0x1B) { _bios_keybrd(_KEYBRD_READ); stopped = 1; return 1; }
+        if (!tui_on) return 0;
+        _bios_keybrd(_KEYBRD_READ);
+    }
+    return 0;
+}
+
 static void progress(const char *what, unsigned long done, unsigned long total)
 {
+    if (tui_on) tui_progress(what, done, total, 1);
     if ((done & 0x3FFFFL) != 0 && done != total) return;
     printf("\r  %s %luK", what, done >> 10);
     if (total) printf(" / %luK", total >> 10);
+    if (can_stop && !tui_on) printf(done == total ? "             " : "  (Esc stops)");
+    fflush(stdout);
+}
+
+static void erase_tick(unsigned long i, unsigned long n)
+{
+    if (tui_on) tui_progress("erasing block", i, n, 0);
+    printf("\r  erasing block %lu / %lu ", i, n);
     fflush(stdout);
 }
 
@@ -1463,6 +1588,7 @@ static int confirm(void)
 {
     int c;
     if (o_yes) return 1;
+    if (tui_on) return tui_confirm();
     printf("  proceed? (Y/N) ");
     fflush(stdout);
     c = getch();
@@ -1479,6 +1605,7 @@ static int confirm(void)
  * Both the write loop and verify_range read through here, so a tiled card
  * is verified against the same wrapped stream it was written from.        */
 static unsigned long verify_done;             /* bytes actually compared */
+static long verify_bad;                       /* mismatches among them   */
 static unsigned tread(FILE *f, unsigned char *p, unsigned n)
 {
     unsigned got = fread(p, 1, n, f);
@@ -1516,10 +1643,12 @@ static long verify_range(FILE *f, unsigned long off, unsigned long len,
         a += got; left -= got;
         progress("verified", a - off, len);
         if (got < n) break;
+        if (left && esc_hit()) break;
     }
     printf("\n");
     *first_bad = fb;
     verify_done = a - off;
+    verify_bad = bad;
     if (verify_done != len) return -1;           /* file ended or failed */
     return bad;
 }
@@ -1528,6 +1657,7 @@ static long verify_range(FILE *f, unsigned long off, unsigned long len,
 static void show_status(void)
 {
     unsigned char s = rd(0x01);
+    sock_stat = s;
     printf("  card present, %s, %s, WP switch %s",
            we_powered ? "powered by us" : (was_io ? "already enabled as I/O" : "already powered"),
            (s & 0x20) ? "READY" : "NOT READY",
@@ -1664,6 +1794,7 @@ static int op_read(const char *fn)
     printf("  READ %lu bytes @ 0x%lX -> %s\n", len, o_off, fn);
     crc_start();
     a = o_off; left = len;
+    can_stop = 1;
     while (left) {
         unsigned n = (left > sizeof(buf)) ? sizeof(buf) : (unsigned)left;
         card_to_buf(a, buf, n);
@@ -1680,8 +1811,16 @@ static int op_read(const char *fn)
         }
         a += n; left -= n;
         progress("read", a - o_off, len);
+        if (left && esc_hit()) break;
     }
+    can_stop = 0;
     fclose(f);
+    if (stopped) {
+        printf("\n  ! stopped by Esc after %luK of %luK\n"
+               "    %s holds only that part of the card\n",
+               (a - o_off) >> 10, len >> 10, fn);
+        return 1;
+    }
     if (o_nocrc) printf("\n  done\n");
     else printf("\n  done, CRC-32 %08lX\n", crc_done());
     /* A read that never reached the card still completes and still prints a
@@ -1790,8 +1929,7 @@ static int op_write(const char *fn)
         unsigned long b0 = o_off / blk_bytes,
                       b1 = (o_off + len - 1) / blk_bytes, b;
         for (b = b0; b <= b1; b++) {
-            printf("\r  erasing block %lu / %lu ", b - b0 + 1, b1 - b0 + 1);
-            fflush(stdout);
+            erase_tick(b - b0 + 1, b1 - b0 + 1);
             r = erase_block(b * blk_bytes);
             if (r) {
                 printf("\n  ! erase failed at block %lu (code %04lX%s)\n", b, r,
@@ -1953,15 +2091,15 @@ static int op_erase(void)
     if (!blocks_ok(o_off, len)) return 1;
     b0 = o_off / blk_bytes;
     b1 = (o_off + len - 1) / blk_bytes;
-    printf("  PLAN: ERASE blocks %lu-%lu (%luK each) = 0x%lX..0x%lX, %s x%d, Vpp %dV\n",
-           b0, b1, blk_bytes >> 10, b0 * blk_bytes, (b1 + 1) * blk_bytes - 1,
+    printf("  PLAN: ERASE blocks %lu-%lu (%luK each) = 0x%lX..0x%lX\n",
+           b0, b1, blk_bytes >> 10, b0 * blk_bytes, (b1 + 1) * blk_bytes - 1);
+    printf("        %s x%d, Vpp %dV - data will be WIPED!\n",
            chip_name, nlanes, vpp_want());
     if (!confirm()) return 1;
     vpp_set(vpp_want());
     s2p_unlock();
     for (b = b0; b <= b1; b++) {
-        printf("\r  erasing block %lu / %lu ", b - b0 + 1, b1 - b0 + 1);
-        fflush(stdout);
+        erase_tick(b - b0 + 1, b1 - b0 + 1);
         r = erase_block(b * blk_bytes);
         if (r) {
             printf("\n  ! erase failed at block %lu (code %04lX%s)\n", b, r,
@@ -1999,8 +2137,16 @@ static int op_verify(const char *fn)
     if (!range_ok(o_off, len)) { fclose(f); return 1; }
     printf("  VERIFY %s (%lu bytes) vs card @ 0x%lX%s\n",
            fn, o_tile ? flen : len, o_off, o_tile ? " - tiled" : "");
+    can_stop = 1;
     bad = verify_range(f, o_off, len, &fb);
+    can_stop = 0;
     fclose(f);
+    if (stopped) {
+        printf("  ! stopped by Esc after %luK of %luK\n", verify_done >> 10, len >> 10);
+        if (verify_bad) printf("    %ld mismatches so far, first at 0x%lX\n", verify_bad, fb);
+        else printf("    everything compared so far matched\n");
+        return 1;
+    }
     if (bad < 0) {
         printf("  ! could not read all of %s - %lu of %lu bytes compared,"
                " the rest is UNCHECKED\n", fn, verify_done, len);
@@ -2029,13 +2175,14 @@ static void usage(void)
 {
     printf("LINGO - PCMCIA linear flash / SRAM card reader-writer (82365 PCIC)\n");
     printf("Usage: LINGO [INFO|READ f|WRITE f|ERASE|VERIFY f] [options]\n");
+    printf("       LINGO alone opens the full-screen interface\n");
     printf("  INFO [/PROBE]     card facts, from the CIS (default cmd)\n");
     printf("       /PROBE       also ask the chip itself - this WRITES ID\n");
     printf("                    commands to the card; INFO alone never writes\n");
-    printf("  READ file         dump card to file (read-only, no probe)\n");
+    printf("  READ file         dump card to file (read-only, no probe; Esc stops)\n");
     printf("  WRITE file        erase + program + verify file onto card\n");
     printf("  ERASE             erase /LEN bytes at /OFF, or /ALL\n");
-    printf("  VERIFY file       compare card to file\n");
+    printf("  VERIFY file       compare card to file (Esc stops)\n");
     printf("Options: /S n socket, /OFF n, /LEN n, /SIZE n, /BLK n (nums: 0x.., K, M)\n");
     printf("  /TYPE INTEL|AMD|SRAM, /X1 /X2 lanes, /VPP 0|5|12, /SEG n (def D000)\n");
     printf("  VPPTEST  check what the socket's Vpp switch accepts (writes nothing)\n");
@@ -2204,11 +2351,106 @@ static void no_pcic(void)
 #define C_VPPTEST 5
 #define C_LANETEST 6
 
+/* Run one command with the options as they stand, on socket o_sock or the
+ * first socket holding a card.  The command line calls this once; the TUI
+ * calls it for every action it offers.                                    */
+static int run_cmd(int cmd, const char *fn)
+{
+    int sock, found = 0, ret = 0, nfound = 0, usesock = 0;
+
+    can_stop = 0; stopped = 0;
+    if (o_size > CARD_REACH) {
+        printf("/SIZE %luK is beyond the controller's 64 MB reach\n", o_size >> 10);
+        return 1;
+    }
+    if (cmd == C_INFO) {
+        for (sock = 0; sock < 8; sock++) {
+            if (o_sock >= 0 && sock != o_sock) continue;
+            sel_sock((unsigned)sock);
+            if (!pcic_present()) {
+                if (o_sock >= 0)
+                    printf("=== Socket %d ===\n"
+                           "  no 82365-class controller at 0x%03X\n", sock, pcic);
+                continue;
+            }
+            nfound++;
+            cur_sock = sock;
+            printf("=== Socket %d (PCIC 0x%03X, bank 0x%02X, ID %02X) ===\n",
+                   sock, pcic, sockoff, rd(0x00));
+            if (!open_socket()) { printf("  (no card present)\n"); continue; }
+            op_info();
+            close_socket();
+        }
+        if (!nfound) no_pcic();
+        return 0;
+    }
+
+    /* pick the socket for an operation */
+    for (sock = 0; sock < 8 && !found; sock++) {
+        if (o_sock >= 0 && sock != o_sock) continue;
+        sel_sock((unsigned)sock);
+        if (!pcic_present()) continue;
+        nfound++;
+        if (open_socket()) { found = 1; usesock = sock; }
+    }
+    if (!nfound) { no_pcic(); return 1; }
+    if (!found) { printf("! no card found\n"); return 1; }
+    cur_sock = usesock;
+    printf("=== Socket %d (PCIC 0x%03X, bank 0x%02X) ===\n",
+           usesock, pcic, sockoff);
+    show_status();
+    /* Never probe or write a card whose reads would not hold still: the live
+     * probe saves the bytes it clobbers and writes them back, so an unstable
+     * read turns that restore into corruption of the user's card.           */
+    if (win_mismatch || (settle_allzero && !o_seg_forced)) {
+        printf("  ! refusing: the window is not reaching the card (see above).\n");
+        close_socket();
+        return 1;
+    }
+    if (settle_unstable) {
+        printf("  ! card memory never held still over %d s - reads are not\n"
+               "    trustworthy, so probing and writing are refused. Re-seat\n"
+               "    the card and retry (see pcmcia-cis-ff-bug.md).\n",
+               SETTLE_CAP_MS / 1000);
+        close_socket();
+        return 1;
+    }
+    if (!wait_ready()) {
+        printf("  ! card never came READY - aborting\n");
+        close_socket();
+        return 1;
+    }
+    detect_w16();
+    tune_ws();
+    if (byte_broken) {
+        printf("  [word-only card: byte cycles ignore A0 - using 16-bit ops]\n");
+        if (o_off & 1) {
+            printf("  ! /OFF must be even on a word-only card\n");
+            close_socket();
+            return 1;
+        }
+    }
+
+    switch (cmd) {
+    case C_READ:   ret = op_read(fn);   break;
+    case C_WRITE:  ret = op_write(fn);  break;
+    case C_ERASE:  ret = op_erase();    break;
+    case C_VERIFY: ret = op_verify(fn); break;
+    case C_VPPTEST: op_vpptest(); ret = 0; break;
+    case C_LANETEST: op_lanetest(); ret = 0; break;
+    }
+    close_socket();
+    return ret;
+}
+
+#include "LINGOTUI.C"
+
 int main(int argc, char **argv)
 {
-    int cmd = C_INFO, i, sock, found = 0, ret = 0, nfound = 0, usesock = 0;
+    int cmd = C_INFO, i;
     const char *fn = NULL;
 
+    if (argc < 2) return tui_main();             /* bare LINGO: full screen */
     for (i = 1; i < argc; i++) {
         char *a = argv[i];
         if (a[0] == '/' || a[0] == '-') {
@@ -2273,88 +2515,7 @@ int main(int argc, char **argv)
         printf("that command needs a filename\n"); usage(); return 1;
     }
 
-    printf("LINGO 1.14 - linear flash / SRAM card reader-writer\n");
-
+    printf("LINGO " LINGO_VER " - linear flash / SRAM card reader-writer\n");
     crc_init();
-
-    if (o_size > CARD_REACH) {
-        printf("/SIZE %luK is beyond the controller's 64 MB reach\n", o_size >> 10);
-        return 1;
-    }
-    if (cmd == C_INFO) {
-        for (sock = 0; sock < 8; sock++) {
-            if (o_sock >= 0 && sock != o_sock) continue;
-            sel_sock((unsigned)sock);
-            if (!pcic_present()) {
-                if (o_sock >= 0)
-                    printf("=== Socket %d ===\n"
-                           "  no 82365-class controller at 0x%03X\n", sock, pcic);
-                continue;
-            }
-            nfound++;
-            printf("=== Socket %d (PCIC 0x%03X, bank 0x%02X, ID %02X) ===\n",
-                   sock, pcic, sockoff, rd(0x00));
-            if (!open_socket()) { printf("  (no card present)\n"); continue; }
-            op_info();
-            close_socket();
-        }
-        if (!nfound) no_pcic();
-        return 0;
-    }
-
-    /* pick the socket for an operation */
-    for (sock = 0; sock < 8 && !found; sock++) {
-        if (o_sock >= 0 && sock != o_sock) continue;
-        sel_sock((unsigned)sock);
-        if (!pcic_present()) continue;
-        nfound++;
-        if (open_socket()) { found = 1; usesock = sock; }
-    }
-    if (!nfound) { no_pcic(); return 1; }
-    if (!found) { printf("! no card found\n"); return 1; }
-    printf("=== Socket %d (PCIC 0x%03X, bank 0x%02X) ===\n",
-           usesock, pcic, sockoff);
-    show_status();
-    /* Never probe or write a card whose reads would not hold still: the live
-     * probe saves the bytes it clobbers and writes them back, so an unstable
-     * read turns that restore into corruption of the user's card.           */
-    if (win_mismatch || (settle_allzero && !o_seg_forced)) {
-        printf("  ! refusing: the window is not reaching the card (see above).\n");
-        close_socket();
-        return 1;
-    }
-    if (settle_unstable) {
-        printf("  ! card memory never held still over %d s - reads are not\n"
-               "    trustworthy, so probing and writing are refused. Re-seat\n"
-               "    the card and retry (see pcmcia-cis-ff-bug.md).\n",
-               SETTLE_CAP_MS / 1000);
-        close_socket();
-        return 1;
-    }
-    if (!wait_ready()) {
-        printf("  ! card never came READY - aborting\n");
-        close_socket();
-        return 1;
-    }
-    detect_w16();
-    tune_ws();
-    if (byte_broken) {
-        printf("  [word-only card: byte cycles ignore A0 - using 16-bit ops]\n");
-        if (o_off & 1) {
-            printf("  ! /OFF must be even on a word-only card\n");
-            close_socket();
-            return 1;
-        }
-    }
-
-    switch (cmd) {
-    case C_READ:   ret = op_read(fn);   break;
-    case C_WRITE:  ret = op_write(fn);  break;
-    case C_ERASE:  ret = op_erase();    break;
-    case C_VERIFY: ret = op_verify(fn); break;
-    case C_VPPTEST: op_vpptest(); ret = 0; break;
-    case C_LANETEST: op_lanetest(); ret = 0; break;
-    }
-    close_socket();
-    return ret;
+    return run_cmd(cmd, fn);
 }

@@ -4,7 +4,14 @@ A DOS tool that reads, writes, erases and identifies **linear memory
 PC Cards** — Intel-style linear flash cards (28F008SA family and friends),
 AMD 29F-series flash cards, and battery-backed SRAM cards — directly through
 an Intel **82365-class PCIC**. One small `.EXE`, no Card Services,
-no Socket Services, no FTL driver.
+no Socket Services, no FTL driver. Run on its own it opens a full-screen
+interface; with arguments it is a command-line tool, for batch files and
+remote sessions.
+
+<img src="doc/lingo-tui.png" width="640" alt="LINGO's full-screen interface on an IBM PC110 after probing an Intel Series 2 20 MB card: card facts, actions, and the log of the probe">
+
+*An IBM PC110 after a Probe of an Intel Series 2 20 MB card: ten chip pairs
+answer, so the CIS size is the real size.*
 
 "Linear" cards are the memory-mapped kind — their Card Information
 Structure (CIS) declares a `DEVICE` of type `FLASH` or `SRAM` — not ATA
@@ -43,10 +50,10 @@ included for the older Intel parts.
 
 In the CISDUMP tradition:
 
-- **READ and INFO never write a byte to the card.** A raw dump is completely
-  passive; chip identification (which must write ID commands) only happens
-  under `/PROBE` or before WRITE/ERASE, and any bytes a probe touches on an
-  SRAM card are saved and restored.
+- **READ, INFO and Hex view never write a byte to the card.** A raw dump
+  is completely passive; chip identification (which must write ID
+  commands) only happens under `/PROBE` or before WRITE/ERASE, and any
+  bytes a probe touches on an SRAM card are saved and restored.
 - Memory windows are **borrowed** from the controller's free windows, saved,
   and restored exactly. A card found already powered stays powered; only a
   card LINGO powered up itself is powered back down.
@@ -55,9 +62,57 @@ In the CISDUMP tradition:
 - Offsets and lengths are checked against the card, and against the 64 MB
   the controller can map, before anything is read, programmed or erased.
 
+## Full-screen interface
+
+`LINGO` with no arguments opens a full-screen interface. Any argument runs
+the command line instead, unchanged, so batch files and remote sessions
+get the same tool as before.
+
+- The Card panel gathers what the runs on the current card have found:
+  socket status, VERS_1, the CIS device and JEDEC tuples, the window's bus
+  width and wait states, the chip, and the size, with the chip-pair count
+  after a Probe. It clears when the card leaves the socket.
+- The Actions list holds Info, Probe, Hex view, Read to file, Write file,
+  Verify file, Erase, Tools (lane test, Vpp test, save the log), Socket
+  and Options. Each has a letter key, and the status bar says what the
+  highlighted one does and whether it writes to the card.
+- The Log shows what the command line prints. Every run starts with the
+  command line that does the same job, options included, so anything done
+  here can be repeated in a batch file.
+- Options holds offset, length, card size, chip type, Vpp, tiling, bus
+  width, wait states and the rest. They apply to every run until changed,
+  and the Card panel lists the ones that differ from the defaults.
+- Write and Erase show their plan in a dialog and go ahead only on `Y` or
+  a click on Yes. Keys typed before the plan appeared are dropped first,
+  and any other key cancels.
+- A card put in the socket is read at once (Info). Long runs show a
+  progress bar; Esc stops a Read or a Verify part-way. Write and Erase run
+  to the end.
+- A mouse works when a driver such as CuteMouse is loaded. Colour,
+  MDA/Hercules mono and 43/50-line text modes are handled, and F1 lists
+  the keys.
+
+### Hex view
+
+Hex view shows the card sixteen bytes a line, in hex and ASCII. It only
+reads, the way READ does, and keeps the socket open until Esc.
+
+- It starts on common memory. `A` switches to attribute memory, shown as
+  its even addresses (where the CIS and Intel's card registers live), with
+  the attribute address in the offset column.
+- `O` opens a file instead, an image or an earlier dump, and `C` goes back
+  to the card. With no card in the socket it starts on a file.
+- `G` goes to an offset. A bare number is hex; `64K` and `2M` work too.
+- `F` finds text, in either case, or hex bytes typed as `55 AA` or `55AA`;
+  quotes force text. `N` finds the next match, the search wraps to the
+  start, and Esc stops a long one.
+- `00` and `FF` bytes are dimmed, so erased flash and empty space stand
+  out from data.
+
 ## Usage
 
 ```
+LINGO                                     the full-screen interface
 LINGO [INFO|READ f|WRITE f|ERASE|VERIFY f] [options]
 
   INFO [/PROBE]     socket + CIS facts (default command)
@@ -65,10 +120,10 @@ LINGO [INFO|READ f|WRITE f|ERASE|VERIFY f] [options]
                     card; INFO on its own never writes. On Intel cards
                     built as chip pairs it also counts the pairs that
                     answer, which is the card's real size
-  READ  file        dump card -> file (read-only)
+  READ  file        dump card -> file (read-only; Esc stops)
   WRITE file        erase + program + verify file -> card
   ERASE             erase /LEN bytes at /OFF, or /ALL
-  VERIFY file       compare card against file
+  VERIFY file       compare card against file (Esc stops)
   VPPTEST           report what the socket's Vpp switch accepts (writes nothing)
   LANETEST          do byte writes reach one lane or both? (Intel flash;
                     read-ID and read-array commands only, Vpp off)
@@ -95,7 +150,8 @@ LINGO [INFO|READ f|WRITE f|ERASE|VERIFY f] [options]
 Examples:
 
 ```
-LINGO                            what's in the socket? (passive)
+LINGO                            full screen; reads the card at once (passive)
+LINGO INFO                       what's in the socket? (passive)
 LINGO /PROBE                     ...and ask the chip - WRITES ID commands
 LINGO READ CARD.IMG              dump the whole card (size from CIS)
 LINGO READ CARD.IMG /LEN 2M      dump a blank-CIS card
@@ -117,6 +173,12 @@ card has no CIS to say how big it is.
 
 READ/WRITE print a **CRC-32** of the data moved — handy for end-to-end
 verification against the file on the other side of a serial link.
+
+Esc stops a READ or a VERIFY between buffers. A stopped READ keeps the
+partial file and says how much of the card it holds, a stopped VERIFY says
+how far it got and whether that part matched, and both exit with
+errorlevel 1. On the command line LINGO takes only an Esc from the
+keyboard buffer, so other type-ahead is left for the next command.
 
 ## Worked example: cloning an OmniBook 425 system card
 
@@ -265,12 +327,15 @@ judged before buying.
 
 ## Build
 
-Open Watcom 1.9, 16-bit real mode, small model — `BUILD.BAT`, or:
+Open Watcom 1.9 or 2.0, 16-bit real mode, small model — `BUILD.BAT`, or:
 
 ```
 wcc -ms -ox LINGO.C -fo=LINGO.obj
 wlink system dos name LINGO.exe file LINGO.obj
 ```
+
+`LINGO.C` includes `LINGOTUI.C`, the full-screen interface, so the build
+compiles the one file; keep the two side by side.
 
 ## The name
 
