@@ -160,6 +160,7 @@ static int cis_read = 0;      /* read_cis ran                             */
 static int win_known = 0;     /* detect_w16 ran                           */
 static int probed = 0;        /* the chip was asked (probe_card ran)      */
 static unsigned pairs_n = 0, pairs_got = 0;   /* pair_check results        */
+static unsigned long pairs_map = 0;            /* bit n: pair n answered    */
 static int s2p_csr = -1, s2p_wpr = -1;        /* Series 2+ registers seen  */
 
 /* ---- polite two-window socket access ------------------------------------ */
@@ -414,7 +415,7 @@ static void reset_facts(void)
     cis_present = 0; cis_dtype = -1; cis_wps = -1; cis_speed = -1;
     cis_size = 0; cis_jmfr = -1; cis_jinfo = -1; cis_manf = -1;
     cis_prod = -1; cis_funcid = -1; cis_vers[0] = 0;
-    probed = 0; pairs_n = pairs_got = 0; s2p_csr = s2p_wpr = -1;
+    probed = 0; pairs_n = pairs_got = 0; pairs_map = 0; s2p_csr = s2p_wpr = -1;
     sock_open = 0; cis_read = 0; win_known = 0;
 }
 
@@ -576,7 +577,7 @@ static void pair_check(void)
         w = *p;
         *p = 0xFFFF; dly(50);
         n++;
-        if (w == 0x8989) got++;
+        if (w == 0x8989) { got++; if (n <= 32) pairs_map |= 1UL << (n - 1); }
         if (n <= 10) printf(" %04X", w);
         else if (n == 11) printf(" +");
     }

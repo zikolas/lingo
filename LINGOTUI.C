@@ -34,15 +34,18 @@
 /* ---- colours: blue and cyan, with a mono table for MDA/Hercules ---------- */
 enum { A_NORM, A_BORDER, A_LABEL, A_VALUE, A_BAR, A_SEL, A_HOT, A_WARN,
        A_HEAD, A_CMD, A_DLG, A_DLGB, A_DLGW, A_BTN, A_BTNF, A_IN, A_INF,
-       A_PROG, A_DIR, A_NATT };
+       A_PROG, A_DIR, A_OK, A_RED, A_BADGE, A_BGOOD, A_BBAD, A_HINT, A_HINTK,
+       A_HINTW, A_NATT };
 static const unsigned char att_col[A_NATT] = {
     0x17, 0x1B, 0x13, 0x1F, 0x30, 0x30, 0x1E, 0x1E,
     0x1B, 0x1F, 0x30, 0x3F, 0x34, 0x17, 0x1F, 0x17, 0x1F,
-    0x31, 0x1F };
+    0x31, 0x1F, 0x1A, 0x1C, 0x30, 0x20, 0x4F, 0x07, 0x0F,
+    0x0E };
 static const unsigned char att_mono[A_NATT] = {
     0x07, 0x07, 0x07, 0x0F, 0x70, 0x70, 0x0F, 0x0F,
     0x0F, 0x0F, 0x70, 0x70, 0x70, 0x07, 0x0F, 0x07, 0x0F,
-    0x70, 0x0F };
+    0x70, 0x0F, 0x0F, 0x0F, 0x70, 0x70, 0x70, 0x07, 0x0F,
+    0x0F };
 
 /* ---- screen ---------------------------------------------------------------- */
 static unsigned short __far *vram;
@@ -51,12 +54,11 @@ static unsigned char vmode0;
 static unsigned short __far *savescr;   /* 50 x 80 cells, from _fmalloc   */
 static unsigned cur_pos0, cur_shape0;
 
-/* layout: title row 0; card + action panels; log; status row at the end  */
-#define UP_TOP  1                       /* top border of the panels       */
-#define UP_H    11                      /* their inner rows               */
-#define SEPC    58                      /* divider column                 */
-#define LOG_TOP (UP_TOP + UP_H + 1)     /* log's top border               */
-#define LOG_W   78
+/* layout: title row 0; the card box, rows 1-9; the log box; the status
+ * row and the key bar at the end                                         */
+#define CARD_BOT 9                      /* card box's bottom border       */
+#define LOG_TOP  10                     /* log box's top border           */
+#define LOG_W    78
 static int log_h;                       /* log inner rows                 */
 
 static int mouse_ok = 0, mhide = 0, m_prev = 0, ev_r, ev_c;
@@ -176,7 +178,7 @@ static void video_init(void)
     brows = *(unsigned char __far *)MK_FP(0x40, 0x84);   /* EGA+: rows-1 */
     rows = (brows >= 24 && brows <= 49) ? brows + 1 : 25;
     if (mode_set) rows = 25;
-    log_h = rows - 3 - LOG_TOP;
+    log_h = rows - 4 - LOG_TOP;
     _fmemcpy(savescr, vram, rows * 160);
     x.h.ah = 3; x.h.bh = 0; int86(0x10, &x, &x);
     cur_pos0 = x.x.dx; cur_shape0 = x.x.cx;
@@ -228,7 +230,6 @@ static int busy = 0, declined = 0;
 static char busy_txt[40];
 static char last_txt[64];
 static int last_bad = 0;
-static int menu_sel = 0;
 
 /* card facts merged over the runs on this card; cleared when it leaves  */
 static struct {
@@ -244,6 +245,7 @@ static struct {
     unsigned long blk, size, chipkb;
     unsigned pn, pg;
     int csr, wpr;
+    unsigned long pmap;
 } sn;
 
 static void snap_clear(void)
@@ -273,7 +275,7 @@ static void snap_take(void)
         sn.blk = blk_bytes; sn.size = card_size; sn.chipkb = chip_kb;
         sn.vpp12 = need_vpp12;
     }
-    if (pairs_n) { sn.pn = pairs_n; sn.pg = pairs_got; }
+    if (pairs_n) { sn.pn = pairs_n; sn.pg = pairs_got; sn.pmap = pairs_map; }
 }
 
 /* status register of our socket, read with interrupts off: a Card Services
@@ -374,6 +376,43 @@ static int curn = 0, cura = A_NORM;
 
 #define LOGL(i) (logtxt + ((log_head + (i)) % LOGN) * 80)
 
+/* a log line: a run's command line becomes a rule with the run's name;
+ * a "LABEL:" that starts a line is picked out                             */
+static void log_line(int r, const char __far *s, int a)
+{
+    char t[LOG_W + 1], nm[12], *p;
+    int n, c;
+    _fstrncpy(t, s, LOG_W); t[LOG_W] = 0;
+    if (a == A_CMD && t[0] == '>' && t[1] == ' ') {
+        p = t + 2;
+        vfill(r, 1, LOG_W, 0xC4, A_LABEL);
+        if (strncmp(p, "LINGO ", 6)) {           /* "> hex view ..." */
+            vput(r, 2, ' ', A_HOT); vput(r, 3 + vstr(r, 3, p, A_HOT, 72), ' ', A_HOT);
+            return;
+        }
+        n = (int)strcspn(p + 6, " "); if (n > 10) n = 10;
+        memcpy(nm, p + 6, n); nm[n] = 0;
+        if (strstr(p, " /PROBE")) strcpy(nm, "PROBE");
+        strlwr(nm + 1);
+        vput(r, 2, ' ', A_HOT); c = 3 + vstr(r, 3, nm, A_HOT, 10); vput(r, c, ' ', A_HOT);
+        n = 75 - (int)strlen(p);
+        if (n < c + 2) n = c + 2;
+        vput(r, n, ' ', A_BORDER);
+        c = n + 1 + vstr(r, n + 1, p, A_BORDER, 77 - n);
+        vput(r, c, ' ', A_BORDER);
+        vput(r, 78, 0xC4, A_LABEL);
+        return;
+    }
+    if (a == A_NORM && (p = strchr(t, ':')) != NULL && p - t < 28 &&
+        (p[1] == ' ' || !p[1])) {
+        n = (int)(p - t) + 1;
+        vstr(r, 1, t, A_BORDER, n);
+        vtext(r, 1 + n, LOG_W - n, t + n, a);
+        return;
+    }
+    vtext(r, 1, LOG_W, t, a);
+}
+
 static void draw_log(void)
 {
     int total = log_count + (curn ? 1 : 0), first, i, maxv;
@@ -386,15 +425,15 @@ static void draw_log(void)
     for (i = 0; i < log_h; i++) {
         int li = first + i, r = LOG_TOP + 1 + i;
         if (li < log_count)
-            vftext(r, 1, LOG_W, LOGL(li), logatt[(log_head + li) % LOGN]);
+            log_line(r, LOGL(li), logatt[(log_head + li) % LOGN]);
         else if (li == log_count && curn) {
             curl[curn] = 0;
-            vtext(r, 1, LOG_W, curl, cura);
+            log_line(r, curl, cura);
         } else
             vfill(r, 1, LOG_W, ' ', A_NORM);
     }
     vput(LOG_TOP, 76, first > 0 ? 0x1E : 0xC4, A_BORDER);      /* more above */
-    vput(rows - 2, 76, log_view > 0 ? 0x1F : 0xC4, A_BORDER);  /* more below */
+    vput(rows - 3, 76, log_view > 0 ? 0x1F : 0xC4, A_BORDER);  /* more below */
     ve();
 }
 
@@ -432,7 +471,6 @@ static void tui_text(const char *s)
 }
 
 /* ---- panels ----------------------------------------------------------------- */
-#define NACT 11
 #define ACT_INFO 0
 #define ACT_PROBE 1
 #define ACT_HEX 2
@@ -444,23 +482,12 @@ static void tui_text(const char *s)
 #define ACT_SOCKET 8
 #define ACT_OPTIONS 9
 #define ACT_QUIT 10
-static const char *const act_lab[NACT] = {
-    "~I~nfo", "~P~robe", "~H~ex view...", "~R~ead to file...", "~W~rite file...",
-    "~V~erify file...", "~E~rase...", "~T~ools...", "~S~ocket",
-    "~O~ptions...", "~Q~uit" };
 static const char act_key[] = "IPHRWVETSOQ";
-static const char *const act_hint[NACT] = {
-    "Socket and CIS facts - writes nothing to the card",
-    "Info, then ask the chip its ID - writes ID commands only",
-    "Browse the card, or a file, in hex and ASCII - read-only",
-    "Copy the card into a file - read-only",
-    "Erase, program and verify a file onto the card",
-    "Compare the card with a file - read-only",
-    "Erase the whole card or a range of it",
-    "Lane test, save the log",
-    "Move to the next PCMCIA socket",
-    "Offset, length, chip type, Vpp and the other settings",
-    "Leave LINGO - LINGO /? lists the command-line form" };
+/* the key bar: F1-F10, a click on a key works too; F1 is Help */
+static const char *const fk_lab[10] = { "Help", "Info", "View", "Probe", "Read",
+    "Write", "Verify", "Erase", "Menu", "Quit" };
+static const signed char fk_act[10] = { -1, ACT_INFO, ACT_HEX, ACT_PROBE,
+    ACT_READ, ACT_WRITE, ACT_VERIFY, ACT_ERASE, ACT_TOOLS, ACT_QUIT };
 
 static void draw_title(void)
 {
@@ -476,35 +503,54 @@ static void draw_title(void)
 
 static void draw_frame(void)
 {
-    int r;
     vb();
-    vfill(UP_TOP, 1, 78, 0xC4, A_BORDER);
-    vput(UP_TOP, 0, 0xDA, A_BORDER); vput(UP_TOP, 79, 0xBF, A_BORDER);
-    vput(UP_TOP, SEPC, 0xC2, A_BORDER);
-    vstr(UP_TOP, 2, " Card ", A_BORDER, 6);
-    vstr(UP_TOP, SEPC + 2, " Actions ", A_BORDER, 9);
-    for (r = UP_TOP + 1; r < LOG_TOP; r++) {
-        vput(r, 0, 0xB3, A_BORDER); vput(r, SEPC, 0xB3, A_BORDER);
-        vput(r, 79, 0xB3, A_BORDER);
-    }
-    vfill(LOG_TOP, 1, 78, 0xC4, A_BORDER);
-    vput(LOG_TOP, 0, 0xC3, A_BORDER); vput(LOG_TOP, 79, 0xB4, A_BORDER);
-    vput(LOG_TOP, SEPC, 0xC1, A_BORDER);
-    vstr(LOG_TOP, 2, " Log ", A_BORDER, 5);
-    for (r = LOG_TOP + 1; r < rows - 2; r++) {
-        vput(r, 0, 0xB3, A_BORDER); vput(r, 79, 0xB3, A_BORDER);
-    }
-    vfill(rows - 2, 1, 78, 0xC4, A_BORDER);
-    vput(rows - 2, 0, 0xC0, A_BORDER); vput(rows - 2, 79, 0xD9, A_BORDER);
+    vbox(1, 0, CARD_BOT, 79, A_BORDER, 1);
+    vstr(1, 2, " Card ", A_HOT, 6);
+    vput(4, 0, 0xC7, A_BORDER); vfill(4, 1, 78, 0xC4, A_BORDER);
+    vput(4, 79, 0xB6, A_BORDER);
+    vbox(LOG_TOP, 0, rows - 3, 79, A_BORDER, 0);
+    vstr(LOG_TOP, 2, " Log ", A_HOT, 5);
     ve();
 }
 
-static void card_line(int i, const char *label, const char *val, int a)
+static void ksz(unsigned long kb, char *t)          /* 20480 -> "20 MB" */
 {
-    int r = UP_TOP + 1 + i;
-    vfill(r, 1, SEPC - 1, ' ', A_NORM);
-    vstr(r, 2, label, A_LABEL, 8);
-    vtext(r, 11, SEPC - 12, val, a);
+    if (kb >= 1024 && !(kb & 1023)) sprintf(t, "%lu MB ", kb >> 10);
+    else sprintf(t, "%luK ", kb);
+}
+
+/* VERS_1 split at '|': the first two fields name the card, the rest go
+ * on the line below; spaces at the ends of a field are dropped           */
+static void vers_split(char *nm, char *rest)
+{
+    const char *s = sn.vers;
+    char *d = nm, *b = nm;
+    int f = 0;
+    *rest = 0;
+    for (;; s++) {
+        if (*s && *s != '|') {
+            if (*s != ' ' || (d > b && d[-1] != ' ')) *d++ = *s;
+            continue;
+        }
+        while (d > b && d[-1] == ' ') d--;
+        if (!*s) break;
+        if (++f == 2) { *d = 0; d = b = rest; }
+        else if (d > b) { *d++ = ' '; if (f > 2) *d++ = ' '; }
+    }
+    *d = 0;
+}
+
+static int badge(int c, const char *s, int a)       /* right to left */
+{
+    int n = (int)strlen(s);
+    vstr(2, c - n, s, a, n);
+    return c - n - 1;
+}
+
+static void card_kv(int r, int c, const char *l, const char *v, int a)
+{
+    vstr(r, c, l, A_BORDER, 7);
+    vtext(r, c + 8, c < 40 ? 29 : 28, v, a);
 }
 
 static void draw_card(void)
@@ -513,102 +559,108 @@ static void draw_card(void)
                                        "EEPROM", "FLASH", "SRAM", "DRAM" };
     static const char *const sp[8] = { "", ", 250ns", ", 200ns", ", 150ns",
                                        ", 100ns", "", "", ", ext speed" };
-    char t[200], u[24];
-    int a;
+    char t[200], u[130], k[40];
+    unsigned long kb = 0;
+    int a, c, i, n, r;
     vb();
-    /* socket */
-    a = A_VALUE;
-    if (t_sock < 0) { strcpy(t, "no 82365-class controller found"); a = A_WARN; }
-    else {
-        sprintf(t, "%d  (PCIC %03X, bank %02X)  ", t_sock,
-                PCIC_BASE + (t_sock & ~1), (t_sock & 1) * 0x40);
-        if (!t_card) strcat(t, "empty");
-        else if (!sn.valid) strcat(t, "card in");
-        else {
-            strcat(t, (sn.stat & 0x20) ? "READY" : "NOT READY");
-            strcat(t, (sn.stat & 0x10) ? ", WP switch ON" : ", WP off");
-            if ((sn.stat & 0x03) != 0x03) strcat(t, ", BVD low");
-            if (!(sn.stat & 0x20) || (sn.stat & 0x10)) a = A_WARN;
-        }
+    for (r = 2; r < CARD_BOT; r++) if (r != 4) vfill(r, 1, 78, ' ', A_NORM);
+    if (t_sock < 0 || !t_card || !sn.valid) {
+        if (t_sock < 0) strcpy(t, "no 82365-class controller found");
+        else sprintf(t, t_card ? "a card is in socket %d" :
+                     "socket %d is empty - insert a card", t_sock);
+        vstr(2, 3, t, t_sock < 0 ? A_WARN : A_LABEL, 70);
+        ve();
+        return;
     }
-    card_line(0, "Socket", t, a);
-    /* CIS */
-    card_line(1, "VERS_1", !sn.cis ? "-" : sn.vers[0] ? sn.vers : "none", A_VALUE);
+    /* the socket's state as badges, then the name, size and kind */
+    c = 78;
+    if (sn.chip && sn.ctype == T_INTEL)
+        c = badge(c, sn.vpp12 ? " Vpp 12V " : " Vpp 5V ", A_BADGE);
+    if ((sn.stat & 0x03) != 0x03) c = badge(c, " BVD low ", A_BBAD);
+    c = badge(c, (sn.stat & 0x10) ? " WP ON " : " WP off ",
+              (sn.stat & 0x10) ? A_BBAD : A_BADGE);
+    c = badge(c, (sn.stat & 0x20) ? " READY " : " NOT READY ",
+              (sn.stat & 0x20) ? A_BGOOD : A_BBAD);
+    if (sn.pn) kb = sn.chipkb * (unsigned long)sn.nl * sn.pg;
+    else if (sn.chip && sn.size) kb = sn.size >> 10;
+    else if (sn.cis && sn.csize) kb = sn.csize >> 10;
+    k[0] = 0;
+    if (kb) ksz(kb, k);
+    strcat(k, sn.funcid > 1 ? funcid_name(sn.funcid)
+            : sn.chip ? (sn.ctype == T_SRAM ? "SRAM" : sn.ctype == T_UNKNOWN ? "memory" : "flash")
+            : sn.dtype == 5 ? "flash" : sn.dtype > 0 ? dt[sn.dtype & 7] : "memory");
+    if (sn.funcid > 1) strcat(k, " card");
+    vers_split(t, u);
+    if (!t[0]) strcpy(t, sn.cis ? "no VERS_1 name" : "card");
+    n = (int)strlen(t); i = c - 6 - (int)strlen(k);
+    if (n > i) n = i;
+    vtext(2, 3, n, t, A_VALUE);
+    vstr(2, 5 + n, k, A_HOT, c - 5 - n);
+    vtext(3, 3, 76, u, A_LABEL);
+    /* chip, blocks, IDs */
     a = A_VALUE;
-    if (!sn.cis) strcpy(t, "-");
-    else if (!sn.present) { strcpy(t, "none/blank - a fresh card? Options: Card size"); a = A_WARN; }
-    else if (sn.funcid > 1) {
-        sprintf(t, "not a memory card (%s function)", funcid_name(sn.funcid));
-        a = A_WARN;
-    } else {
-        t[0] = 0;
-        if (sn.dtype >= 0)
-            sprintf(t, "%s%s, %luK", dt[sn.dtype & 7], sp[sn.speed & 7], sn.csize >> 10);
-        if (sn.manf >= 0)
-            sprintf(t + strlen(t), "%sMANFID %04X/%04X", t[0] ? ", " : "", sn.manf, sn.prod);
-        if (!t[0]) strcpy(t, "present");
-    }
-    card_line(2, "CIS", t, a);
+    if (!sn.chip) { strcpy(t, "not asked - F4 Probe asks"); a = A_LABEL; }
+    else if (sn.ctype == T_INTEL || sn.ctype == T_AMD || sn.ctype == T_SERIES1) {
+        sprintf(t, "%s, %s", sn.name,
+                sn.org == ORG_PAIR ? "x8 pairs" : sn.org == ORG_X16 ? "x16" : "x8");
+        if (sn.ctype == T_SERIES1) { strcat(t, ", read-only"); a = A_WARN; }
+    } else if (sn.ctype == T_UNKNOWN) { strcpy(t, "no ID answer"); a = A_WARN; }
+    else strcpy(t, type_name(sn.ctype));
+    card_kv(5, 3, "Chip", t, a);
     t[0] = 0;
-    if (sn.cis && sn.jmfr >= 0) sprintf(t, "%02X/%02X", sn.jmfr, sn.jinfo);
-    if (sn.csr >= 0)
-        sprintf(t + strlen(t), "%sSeries 2+ status %02X, WPR %02X (locks %s)",
-                t[0] ? "   " : "", sn.csr, sn.wpr, (sn.wpr & 0x04) ? "on" : "off");
-    card_line(3, "JEDEC", t[0] ? t : "-", A_VALUE);
-    /* window */
+    if (sn.chip && sn.blk) sprintf(t, ", %luK", sn.blk >> 10);
+    if (sn.chip && sn.ctype == T_INTEL) strcat(t, sn.vpp12 ? ", Vpp 12V" : ", Vpp 5V");
+    if (sn.csr >= 0) strcat(t, (sn.wpr & 0x04) ? ", locks on" : ", locks off");
+    card_kv(6, 3, "Blocks", t[0] ? t + 2 : "-", A_VALUE);
+    t[0] = 0;
+    if (sn.cis && sn.jmfr >= 0) sprintf(t, "%02X/%02X  ", sn.jmfr, sn.jinfo);
+    if (sn.cis && sn.manf >= 0) sprintf(t + strlen(t), "MANFID %04X/%04X", sn.manf, sn.prod);
+    card_kv(7, 3, "JEDEC", t[0] ? t : "-", A_VALUE);
+    /* window, CIS, socket */
+    a = A_VALUE;
     if (!sn.win) strcpy(t, "-");
     else {
-        strcpy(t, sn.bb ? "16-bit, word-only card" : sn.use16 ? "16-bit" : "8-bit");
-        if (sn.use16 && !sn.bb && sn.lane == 0) strcat(t, ", byte lanes WRONG");
-        if (sn.ws) sprintf(t + strlen(t), ", +%d wait state%s", sn.ws, sn.ws > 1 ? "s" : "");
+        sprintf(t, "%04X, %s", o_seg, sn.bb ? "word-only" : sn.use16 ? "16-bit" : "8-bit");
+        if (sn.use16 && !sn.bb && sn.lane == 0) { strcat(t, ", lanes WRONG"); a = A_WARN; }
+        else sprintf(t + strlen(t), ", %d wait", sn.ws);
     }
-    card_line(4, "Window", t, A_VALUE);
-    /* chip */
+    card_kv(5, 42, "Window", t, a);
     a = A_VALUE;
-    if (!sn.chip) { strcpy(t, "not asked yet - Probe asks the chip"); a = A_LABEL; }
-    else if (sn.ctype == T_INTEL || sn.ctype == T_AMD || sn.ctype == T_SERIES1) {
-        sprintf(t, "%s %s", sn.name,
-                sn.org == ORG_PAIR ? "x8 pair" : sn.org == ORG_X16 ? "x16" : "x8");
-        if (sn.blk) sprintf(t + strlen(t), ", %luK blocks", sn.blk >> 10);
-        if (sn.ctype == T_INTEL) strcat(t, sn.vpp12 ? ", Vpp 12V" : ", Vpp 5V");
-        if (sn.ctype == T_SERIES1) { strcat(t, " - read-only"); a = A_WARN; }
-    } else {
-        strcpy(t, type_name(sn.ctype));
-        if (sn.ctype == T_UNKNOWN) { strcpy(t, "no ID answer - unknown"); a = A_WARN; }
-    }
-    card_line(5, "Chip", t, a);
-    /* size */
-    a = A_VALUE;
+    if (!sn.cis) strcpy(t, "-");
+    else if (!sn.present) { strcpy(t, "blank - Options: Card size"); a = A_WARN; }
+    else if (sn.funcid > 1) { sprintf(t, "%s function", funcid_name(sn.funcid)); a = A_WARN; }
+    else if (sn.dtype >= 0)
+        sprintf(t, "%s%s, %luK", dt[sn.dtype & 7], sp[sn.speed & 7], sn.csize >> 10);
+    else strcpy(t, "present");
+    card_kv(6, 42, "CIS", t, a);
+    sprintf(t, "%d, PCIC %03X, bank %02X", t_sock, PCIC_BASE + (t_sock & ~1),
+            (t_sock & 1) * 0x40);
+    card_kv(7, 42, "Socket", t, A_VALUE);
+    /* the chip pairs that answer Probe, or the size */
     if (sn.pn) {
-        unsigned long pk = sn.chipkb * (unsigned long)sn.nl;
-        sprintf(t, "%luK - %u of %u chip pairs answer", pk * sn.pg, sn.pg, sn.pn);
-        if (sn.pg != sn.pn) a = A_WARN;
-    } else if (sn.chip && sn.size) sprintf(t, "%luK", sn.size >> 10);
-    else if (sn.cis && sn.csize) sprintf(t, "%luK (the CIS)", sn.csize >> 10);
-    else if (op.size) { fmt_num(op.size, u); sprintf(t, "%s (Options)", u); }
-    else strcpy(t, sn.valid ? "unknown - set Card size in Options" : "-");
-    card_line(6, "Size", t, a);
-    card_line(7, "", "", A_NORM);
-    opt_args(t);
-    card_line(8, "Options", t[0] ? t + 1 : "defaults", A_VALUE);
-    card_line(9, "Last", last_txt[0] ? last_txt : "-", last_bad ? A_WARN : A_VALUE);
-    card_line(10, "", "", A_NORM);
-    ve();
-}
-
-static void draw_menu(void)
-{
-    int i, r, a;
-    vb();
-    for (i = 0; i < NACT; i++) {
-        r = UP_TOP + 1 + i;
-        a = (i == menu_sel) ? A_SEL : A_NORM;
-        vfill(r, SEPC + 1, 79 - SEPC - 1, ' ', a);
-        vhot(r, SEPC + 2, 79 - SEPC - 3, act_lab[i], a, (i == menu_sel) ? A_SEL : A_HOT);
+        vstr(8, 3, "Pairs", A_BORDER, 5);
+        c = 11;
+        for (i = 0; i < (int)sn.pn && c < 43; i++) {
+            int on = i < 32 && ((sn.pmap >> i) & 1);
+            vput(8, c, on ? 0xFE : 'x', on ? A_OK : A_RED);
+            c += sn.pn > 12 ? 1 : 2;
+        }
+        sprintf(t, "%u of %u answer, %luK each = %luK", sn.pg, sn.pn,
+                sn.chipkb * sn.nl, kb);
+        if (sn.pg != sn.pn && sn.csize) sprintf(t + strlen(t), ", CIS %luK", sn.csize >> 10);
+        vtext(8, c + 1, 77 - c, t, sn.pg != sn.pn ? A_WARN : A_VALUE);
+    } else {
+        if (sn.chip && sn.size) sprintf(t, "%luK", sn.size >> 10);
+        else if (sn.cis && sn.csize) sprintf(t, "%luK (the CIS)", sn.csize >> 10);
+        else if (op.size) { fmt_num(op.size, u); sprintf(t, "%s (Options)", u); }
+        else strcpy(t, "unknown - set Card size in Options");
+        vstr(8, 3, "Size", A_BORDER, 4);
+        vtext(8, 11, 66, t, A_VALUE);
     }
     ve();
 }
 
+/* for the forms and the file picker: a line on the bottom row */
 static void status_text(const char *s)
 {
     vb();
@@ -618,15 +670,39 @@ static void status_text(const char *s)
     ve();
 }
 
+/* the status row - the last result and the options in force, or what is
+ * running - and the key bar                                              */
 static void draw_status(void)
 {
-    status_text(busy ? busy_txt : act_hint[menu_sel]);
+    char t[200];
+    int i, n;
+    vb();
+    vfill(rows - 2, 0, 80, ' ', busy ? A_BAR : A_HINT);
+    if (busy) vstr(rows - 2, 1, busy_txt, A_BAR, 78);
+    else {
+        opt_args(t);
+        n = t[0] ? (int)strlen(t) + 7 : 0;
+        if (n > 40) n = 40;
+        vstr(rows - 2, 1, "Last", A_HINT, 4);
+        vstr(rows - 2, 6, last_txt[0] ? last_txt : "-", last_bad ? A_HINTW : A_HINTK,
+             72 - n);
+        if (n) {
+            vstr(rows - 2, 79 - n, "options", A_HINT, 7);
+            vstr(rows - 2, 86 - n, t, A_HINTK, n - 7);
+        }
+    }
+    for (i = 0; i < 10; i++) {
+        n = sprintf(t, "F%d", i + 1);
+        vstr(rows - 1, i * 8, t, A_HINT, n);
+        vtext(rows - 1, i * 8 + n, 8 - n, fk_lab[i], A_BAR);
+    }
+    ve();
 }
 
 static void draw_main(void)
 {
     vb();
-    draw_title(); draw_frame(); draw_card(); draw_menu(); draw_log(); draw_status();
+    draw_title(); draw_frame(); draw_card(); draw_log(); draw_status();
     ve();
 }
 
@@ -648,11 +724,11 @@ static void tui_progress(const char *what, unsigned long done,
     else sprintf(t, " %s %lu / %lu", what, done, total);
     if (can_stop) strcat(t, " - Esc stops");
     vb();
-    vtext(rows - 1, 0, 38, t, A_BAR);
+    vtext(rows - 2, 0, 39, t, A_BAR);
     fill = pct * 32 / 100;
-    for (i = 0; i < 32; i++) vput(rows - 1, 39 + i, i < fill ? 0xDB : 0xB0, A_PROG);
+    for (i = 0; i < 32; i++) vput(rows - 2, 39 + i, i < fill ? 0xDB : 0xB0, A_PROG);
     sprintf(t, " %3d%%", pct);
-    vtext(rows - 1, 71, 9, t, A_BAR);
+    vtext(rows - 2, 71, 9, t, A_BAR);
     ve();
 }
 
@@ -687,7 +763,7 @@ static void tk_fakecard(void)
     sn.chip = 1; sn.ctype = T_INTEL; sn.org = ORG_PAIR; sn.nl = 2;
     sn.mfr = 0x89; sn.dev = 0xA0; sn.name = "Intel 28F016SA";
     sn.blk = 131072UL; sn.size = 20971520UL; sn.chipkb = 2048; sn.vpp12 = 1;
-    sn.pn = 5; sn.pg = 4; sn.csr = 0x80; sn.wpr = 0x04;
+    sn.pn = 5; sn.pg = 4; sn.pmap = 0x0B; sn.csr = 0x80; sn.wpr = 0x04;
     strcpy(last_txt, "INFO: done");
 }
 static int tk_next(void)
@@ -697,7 +773,7 @@ static int tk_next(void)
         { "RIGHT", K_RIGHT }, { "ENTER", K_ENTER }, { "ESC", K_ESC },
         { "TAB", K_TAB }, { "STAB", K_STAB }, { "BS", K_BS },
         { "PGUP", K_PGUP }, { "PGDN", K_PGDN }, { "HOME", K_HOME },
-        { "END", K_END }, { "F1", K_F1 }, { "F10", K_F10 }, { "SP", ' ' },
+        { "END", K_END }, { "SP", ' ' },
         { "RCLICK", EV_RCLICK } };
     char w[32];
     int i;
@@ -706,6 +782,7 @@ static int tk_next(void)
             tui_on = 0; video_done(); exit(2);   /* script ran out */
         }
         if (strlen(w) == 1) return (unsigned char)w[0];
+        if (w[0] == 'F' && isdigit((unsigned char)w[1])) return K_F1 + atoi(w + 1) - 1;
         for (i = 0; i < (int)(sizeof(kn) / sizeof(kn[0])); i++)
             if (!strcmp(w, kn[i].n)) return kn[i].k;
         if (!strcmp(w, "SNAP")) { tk_dump(); continue; }
@@ -1381,6 +1458,11 @@ static int tui_run(int cmd, const char *fn, int fl)
             declined ? "cancelled" : stopped ? "stopped by Esc" :
             r ? "FAILED - see the log" : "done");
     last_bad = r && !declined && !stopped;
+    if (log_count && !declined && !stopped) {
+        unsigned char __far *la = logatt + (log_head + log_count - 1) % LOGN;
+        if (*la == A_NORM)
+            *la = (unsigned char)(r || pairs_got != pairs_n ? A_WARN : A_OK);
+    }
     key_flush();                     /* keys pressed during the run act on nothing */
     draw_main();
     return r;
@@ -1480,15 +1562,21 @@ static int popup(const char *title, const char *const *it, int n)
     }
 }
 
+static void do_socket(void);
+static void options_dialog(void);
 static void do_tools(void)
 {
-    static const char *const it[2] = {
-        "~L~ane test   do byte writes reach one chip or both?",
-        "~S~ave log    write the log to a file" };
-    int r = popup(" Tools ", it, 2);
+    static const char *const it[4] = {
+        "~L~ane test     do byte writes reach one chip or both?",
+        "~S~ave log      write the log to a file",
+        "~N~ext socket   move to the next PCMCIA socket",
+        "~O~ptions       offset, length, chip type, Vpp and more" };
+    int r = popup(" Menu ", it, 4);
     draw_main();
     if (r == 0) tui_run(C_LANETEST, NULL, 0);
     else if (r == 1) save_log();
+    else if (r == 2) do_socket();
+    else if (r == 3) options_dialog();
 }
 
 static void do_socket(void)
@@ -1513,25 +1601,26 @@ static void do_socket(void)
 static void do_help(void)
 {
     static const char *const ln[] = {
-        "Up/Down and Enter, or an action's letter, runs it.",
-        "PgUp/PgDn scroll the log.  Esc closes a dialog.",
-        "In a dialog: Tab moves, Left/Right change a choice,",
+        "F2 Info     socket and CIS facts - writes nothing",
+        "F3 View     the card or a file in hex - read-only",
+        "F4 Probe    Info, then ask the chip its ID",
+        "F5 Read     copy the card into a file - read-only",
+        "F6 Write    erase, program and verify a file",
+        "F7 Verify   compare the card with a file - read-only",
+        "F8 Erase    the whole card or a range of it",
+        "F9 Menu     lane test, save the log, socket, options",
+        "F10 Quit    Esc asks first; LINGO /? lists the command line",
+        "Letters work too: I H P R W V E, T menu, S socket, O options.",
+        "",
+        "Up/Down, PgUp/PgDn and Home/End scroll the log.  Click a key,",
+        "the socket number, a field or a button; the right button",
+        "cancels.  In a dialog Tab moves, Left/Right change a choice,",
         "Enter edits a number (0x.., K and M work), F10 = OK.",
         "",
-        "Mouse: click an action, a field or a button.  Click a",
-        "file once to pick it, again to open it.  The right",
-        "button cancels.",
-        "",
-        "A card put in the socket is read at once (Info).",
-        "Write and Erase show their plan and wait for Y.",
-        "Esc stops a Read or a Verify part-way.",
-        "",
-        "Hex view: G goes to an offset, F finds text or hex",
-        "bytes, N the next match, A attribute memory, O a file.",
-        "",
-        "The log is what the command line prints; each run",
-        "starts with its command line.  LINGO with arguments",
-        "runs the command line - LINGO /? lists them." };
+        "A card put in is read at once.  Write and Erase show their",
+        "plan and wait for Y.  Esc stops a Read or a Verify.",
+        "Hex view: G goes to an offset, F finds text or hex bytes,",
+        "N the next match, A attribute memory, O a file." };
     static const char *const ok[1] = { "OK" };
     dialog(" LINGO " LINGO_VER " ", ln, sizeof(ln) / sizeof(ln[0]), NULL, ok, 1, 0, 0);
     draw_main();
@@ -1854,8 +1943,6 @@ static void hex_view(void)
 /* 1 = quit */
 static int do_action(int i)
 {
-    menu_sel = i;
-    draw_menu(); draw_status();
     switch (i) {
     case ACT_INFO:    tui_run(C_INFO, NULL, 0); break;
     case ACT_PROBE:   tui_run(C_INFO, NULL, TF_PROBE); break;
@@ -1930,26 +2017,26 @@ static int tui_main(void)
         k = get_event(1);
         if (k == EV_CARD) { on_card_change(); continue; }
         if (k == EV_CLICK) {
-            if (ev_r > UP_TOP && ev_r < LOG_TOP && ev_c > SEPC && ev_c < 79)
-                quit = do_action(ev_r - UP_TOP - 1);
-            else if (ev_r == LOG_TOP && ev_c >= 74) { log_view += log_h - 1; draw_log(); }
-            else if (ev_r == rows - 2 && ev_c >= 74) { log_view -= log_h - 1; draw_log(); }
-            continue;
+            if (ev_r == rows - 1) k = K_F1 + ev_c / 8;
+            else if (ev_r == 0 && ev_c >= 68) k = 'S';
+            else if (ev_r == LOG_TOP && ev_c >= 74) k = K_PGUP;
+            else if (ev_r == rows - 3 && ev_c >= 74) k = K_PGDN;
+            else continue;
         }
+        if (k > K_F1 && k <= K_F10) { quit = do_action(fk_act[k - K_F1]); continue; }
         switch (k) {
-        case K_UP:   menu_sel = (menu_sel + NACT - 1) % NACT; draw_menu(); draw_status(); break;
-        case K_DOWN: menu_sel = (menu_sel + 1) % NACT; draw_menu(); draw_status(); break;
-        case K_HOME: menu_sel = 0; draw_menu(); draw_status(); break;
-        case K_END:  menu_sel = NACT - 1; draw_menu(); draw_status(); break;
-        case K_ENTER: quit = do_action(menu_sel); break;
+        case K_UP:   log_view++; draw_log(); break;
+        case K_DOWN: log_view--; draw_log(); break;
         case K_PGUP: log_view += log_h - 1; draw_log(); break;
         case K_PGDN: log_view -= log_h - 1; draw_log(); break;
+        case K_HOME: log_view = LOGN; draw_log(); break;
+        case K_END:  log_view = 0; draw_log(); break;
         case K_F1:   do_help(); break;
-        case K_F10: case K_ALTX: quit = 1; break;
+        case K_ALTX: quit = 1; break;
         case K_ESC:  quit = askyn(" Quit ", "Leave LINGO?", NULL); break;
         default:
             if (k < 0x100)
-                for (i = 0; i < NACT; i++)
+                for (i = 0; i < 11; i++)
                     if (act_key[i] == toupper(k)) { quit = do_action(i); break; }
         }
     }
