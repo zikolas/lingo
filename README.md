@@ -8,10 +8,10 @@ no Socket Services, no FTL driver. Run on its own it opens a full-screen
 interface; with arguments it is a command-line tool, for batch files and
 remote sessions.
 
-<img src="doc/lingo-tui.png" width="640" alt="LINGO's full-screen interface on an IBM PC110 after probing an Intel Series 2 20 MB card: card facts, actions, and the log of the probe">
+<img src="doc/lingo-tui.png" width="640" alt="LINGO's full-screen interface on an IBM PC110 after probing an Intel S2E20SW card: the card panel with four of five chip pairs answering, the log of the probe, and the F-key bar">
 
-*An IBM PC110 after a Probe of an Intel Series 2 20 MB card: ten chip pairs
-answer, so the CIS size is the real size.*
+*An IBM PC110 after a Probe of a Cisco-labelled Intel S2E20SW card: four of
+its five chip pairs answer, so it holds 16 MB where its CIS says 20 MB.*
 
 "Linear" cards are the memory-mapped kind — their Card Information
 Structure (CIS) declares a `DEVICE` of type `FLASH` or `SRAM` — not ATA
@@ -75,29 +75,38 @@ In the CISDUMP tradition:
 the command line instead, unchanged, so batch files and remote sessions
 get the same tool as before.
 
-- The Card panel gathers what the runs on the current card have found:
-  socket status, VERS_1, the CIS device and JEDEC tuples, the window's bus
-  width and wait states, the chip, and the size, with the chip-pair count
-  after a Probe. It clears when the card leaves the socket.
-- The Actions list holds Info, Probe, Hex view, Read to file, Write file,
-  Verify file, Erase, Tools (lane test, save the log), Socket
-  and Options. Each has a letter key, and the status bar says what the
-  highlighted one does and whether it writes to the card.
-- The Log shows what the command line prints. Every run starts with the
-  command line that does the same job, options included, so anything done
-  here can be repeated in a batch file.
+- The Card panel at the top gathers what the runs on the current card
+  have found. Its first line has the card's name, size and kind, with the
+  socket's state as badges: READY, write protect, the Vpp the chip needs,
+  and BVD when the card's battery is low. Below come the rest of VERS_1,
+  the chip with its blocks and JEDEC ID, the window's bus width and wait
+  states, the CIS device tuple and the socket. After a Probe of a card
+  built from chip pairs, the last line maps the pairs: a green square for
+  each pair that answers, a red `x` for each that does not, and the size
+  the answering pairs add up to. The panel clears when the card leaves
+  the socket.
+- The key bar runs the commands: F2 Info, F3 View (the hex view), F4
+  Probe, F5 Read, F6 Write, F7 Verify and F8 Erase. F9 opens a menu with
+  the lane test, Save log, Next socket and Options, F1 lists the keys and
+  F10 quits. A click on a key works too, and each command also has a
+  letter key.
+- The Log shows what the command line prints. Every run starts with a
+  rule that names it and gives the command line that does the same job,
+  options included, so anything done here can be repeated in a batch
+  file. A run's last line turns green when it succeeds and yellow when it
+  fails or finds chip pairs missing. Up/Down, PgUp/PgDn and Home/End
+  scroll the log.
+- The row above the key bar shows the last result and the options in
+  force. During a run it is a progress bar. Esc stops a Read or a Verify
+  part-way; Write and Erase run to the end.
 - Options holds offset, length, card size, chip type, Vpp, tiling, bus
-  width, wait states and the rest. They apply to every run until changed,
-  and the Card panel lists the ones that differ from the defaults.
+  width, wait states and the rest. They apply to every run until changed.
 - Write and Erase show their plan in a dialog and go ahead only on `Y` or
   a click on Yes. Keys typed before the plan appeared are dropped first,
   and any other key cancels.
-- A card put in the socket is read at once (Info). Long runs show a
-  progress bar; Esc stops a Read or a Verify part-way. Write and Erase run
-  to the end.
+- A card put in the socket is read at once (Info).
 - A mouse works when a driver such as CuteMouse is loaded. Colour,
-  MDA/Hercules mono and 43/50-line text modes are handled, and F1 lists
-  the keys.
+  MDA/Hercules mono and 43/50-line text modes are handled.
 
 ### Hex view
 
