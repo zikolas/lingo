@@ -44,7 +44,7 @@
 #include <bios.h>
 #include <io.h>
 
-#define LINGO_VER "2.0"
+#define LINGO_VER "2.1"
 
 /* ---- output ----------------------------------------------------------------
  * Every message goes through lprintf: to stdout on the command line, into
